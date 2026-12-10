@@ -1,12 +1,15 @@
 // File: frontend/src/App.jsx
+import { useEffect, useState } from "react";
 import { Link, NavLink, Route, Routes, useNavigate } from "react-router-dom";
 import { BrowserRouter } from "react-router-dom";
+import axios from "axios";
 
-import { AuthProvider, ProtectedRoute, useAuth } from "./auth";
+import { API_BASE, AuthProvider, ProtectedRoute, useAuth } from "./auth";
 import Auth from "./pages/Auth";
 import FinTwin from "./pages/FinTwin";
 import Guide from "./pages/Guide";
 import Audit from "./pages/Audit";
+import Onboarding from "./pages/Onboarding";
 import { COLORS } from "./ui";
 
 function NavLinkItem({ to, children }) {
@@ -31,6 +34,33 @@ function NavLinkItem({ to, children }) {
 function Shell() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
+  const [showOnboarding, setShowOnboarding] = useState(false);
+
+  // New accounts get a short setup wizard once, right after login. It keeps
+  // reappearing on each login until an income has been saved (or the user
+  // fills it in later from FinTwin).
+  useEffect(() => {
+    if (!user) {
+      setShowOnboarding(false);
+      return;
+    }
+
+    let cancelled = false;
+    axios
+      .get(`${API_BASE}/fintwin`)
+      .then((res) => {
+        if (!cancelled) {
+          setShowOnboarding(!res.data.profile?.onboarding_complete);
+        }
+      })
+      .catch(() => {
+        // Backend asleep or unreachable: never block the app behind a modal.
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [user]);
 
   const signOut = () => {
     logout();
@@ -111,6 +141,15 @@ function Shell() {
           )}
         </div>
       </nav>
+
+      {user && showOnboarding && (
+        <Onboarding
+          onDone={(goToPlan) => {
+            setShowOnboarding(false);
+            if (goToPlan) navigate("/fintwin");
+          }}
+        />
+      )}
 
       <Routes>
         <Route path="/login" element={<Auth />} />

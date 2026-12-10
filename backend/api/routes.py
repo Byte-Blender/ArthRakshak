@@ -353,6 +353,75 @@ def update_fintwin_profile(
         db.close()
 
 
+class OnboardingRequest(BaseModel):
+    monthly_income: float = 0
+    payday: int = 1
+    fixed_expenses: dict[str, float] = {}
+    recurring_expenses: dict[str, float] = {}
+    goal_target: float | None = None
+    goal_deadline: date | None = None
+
+
+@router.post("/fintwin/onboarding")
+def complete_onboarding(
+    req: OnboardingRequest, user: User = Depends(get_current_user)
+):
+    """
+    One-shot first-login setup: income, fixed costs, habits and an optional
+    first goal in a single transaction, so a new account never lands in a
+    half-filled state. Skipping is allowed; the UI asks again next login until
+    an income is saved.
+    """
+    if req.monthly_income < 0:
+        raise HTTPException(status_code=400, detail="Income cannot be negative.")
+    if not 1 <= req.payday <= 28:
+        raise HTTPException(
+            status_code=400, detail="Payday must be between 1 and 28."
+        )
+    if req.goal_target is not None and req.goal_target <= 0:
+        raise HTTPException(
+            status_code=400, detail="Goal target must be greater than 0."
+        )
+
+    db = SessionLocal()
+    try:
+        profile = get_profile(db, user.id)
+        profile.monthly_income = round(req.monthly_income, 2)
+        profile.payday = req.payday
+        profile.fixed_expenses = _clean_expense_map(req.fixed_expenses)
+        profile.recurring_expenses = _clean_expense_map(req.recurring_expenses)
+        profile.onboarding_complete = req.monthly_income > 0
+
+        goal_id = None
+        if req.goal_target:
+            db.query(FinTwinGoal).filter_by(
+                user_id=user.id, status="active"
+            ).update({"status": "paused"}, synchronize_session=False)
+
+            today = date.today()
+            deadline = req.goal_deadline or date(
+                today.year,
+                today.month,
+                calendar.monthrange(today.year, today.month)[1],
+            )
+            goal = FinTwinGoal(
+                user_id=user.id,
+                title=f"₹{req.goal_target:,.0f} savings goal",
+                target_amount=round(req.goal_target, 2),
+                saved_amount=0,
+                deadline=deadline,
+                status="active",
+            )
+            db.add(goal)
+            db.flush()
+            goal_id = goal.id
+
+        db.commit()
+        return {"goal_id": goal_id, "snapshot": build_snapshot(db, user.id)}
+    finally:
+        db.close()
+
+
 @router.post("/fintwin/chat")
 def fintwin_chat(req: AgentMessage, user: User = Depends(get_current_user)):
     db = SessionLocal()

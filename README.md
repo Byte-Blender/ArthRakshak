@@ -16,6 +16,9 @@ Demo account: `demo@arthrakshak.in` / `demo12345` (change it with
 - PBKDF2-HMAC-SHA256 password hashing and signed 30-day session tokens, both
   from the standard library — no external auth service
 - Chat history, goals and expenses are all scoped to the logged-in account
+- New accounts get a first-login setup wizard (income, fixed costs, daily
+  habits, optional first goal) saved atomically via `POST /fintwin/onboarding`;
+  it reappears on later logins until an income is saved, and can be skipped
 
 ### Guide — RAG financial advisor
 - Document ingestion pulls text out of PDFs with `pdfplumber` (`agents/document_ingest.py`)
