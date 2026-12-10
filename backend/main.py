@@ -168,12 +168,23 @@ def health_deps():
         }
 
     # 3. LLM provider
+    # max_tokens must stay large enough for models that spend part of the
+    # budget on hidden reasoning tokens; at 5 the content came back empty and
+    # the check reported a healthy provider as down.
     try:
         from agents.llm_client import get_llm_client
         answer = get_llm_client().generate(
-            "Reply with the single word: ok", max_tokens=5, temperature=0
+            "Reply with the single word: ok", max_tokens=128, temperature=0
         )
-        result["dependencies"]["llm"] = {"ok": bool(answer), "sample": answer[:60]}
+        result["dependencies"]["llm"] = {
+            "ok": bool(answer),
+            "sample": answer[:60],
+        }
+        if not answer:
+            result["dependencies"]["llm"]["hint"] = (
+                "provider answered with empty content; it may be using the "
+                "whole token budget for reasoning"
+            )
     except Exception as exc:
         result["dependencies"]["llm"] = {
             "ok": False, "error": _redact(f"{type(exc).__name__}: {exc}")
