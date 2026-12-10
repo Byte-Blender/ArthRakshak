@@ -50,15 +50,15 @@ Demo account: `demo@arthrakshak.in` / `demo12345` (change it with
 
 ## LLM providers
 
-`agents/llm_client.py` tries the primary OpenAI-compatible provider first
-(Groq, OpenAI, Azure, anything compatible) and automatically falls back to
-Gemini through Google's OpenAI-compatible endpoint. Both normal and streaming
-replies fall back; a stream that fails after text has already reached the
-browser is raised rather than spliced with a second answer.
+`agents/llm_client.py` tries Gemini first (Google's OpenAI-compatible
+endpoint) and automatically falls back to the other OpenAI-compatible provider
+(Groq, OpenAI, Azure, anything compatible). Both normal and streaming replies
+fall back; a stream that fails after text has already reached the browser is
+raised rather than spliced with a second answer.
 
 ```
-API_LLM_BASE_URL / API_LLM_KEY / API_LLM_MODEL_NAME   # primary (e.g. Groq)
-GEMINI_API_KEY / GEMINI_MODEL                          # fallback
+GEMINI_API_KEY / GEMINI_MODEL                          # default provider
+API_LLM_BASE_URL / API_LLM_KEY / API_LLM_MODEL_NAME   # fallback (e.g. Groq)
 ```
 
 ## Architecture
@@ -104,8 +104,8 @@ The front-end dev server runs on `http://localhost:5173`, which is already in th
 | `EMBEDDING_API_KEY` | Token for that endpoint |
 | `EMBEDDING_MODEL` | e.g. `@cf/baai/bge-small-en-v1.5` (384 dims, same as the pgvector column) |
 | `HF_API_KEY` | Fallback embeddings provider, only used if the three vars above are unset |
-| `API_LLM_BASE_URL` / `API_LLM_KEY` / `API_LLM_MODEL_NAME` | Primary OpenAI-compatible LLM endpoint |
-| `GEMINI_API_KEY` / `GEMINI_MODEL` | Automatic fallback LLM (default model `gemini-2.5-flash`) |
+| `API_LLM_BASE_URL` / `API_LLM_KEY` / `API_LLM_MODEL_NAME` | Fallback OpenAI-compatible LLM endpoint |
+| `GEMINI_API_KEY` / `GEMINI_MODEL` | Default LLM provider (default model `gemini-2.5-flash`) |
 | `TWILIO_ACCOUNT_SID` / `TWILIO_AUTH_TOKEN` / `TWILIO_WHATSAPP_NUMBER` | WhatsApp webhook (optional) |
 | `FRONTEND_URL` | Extra allowed CORS origin, if the frontend domain changes |
 

@@ -188,7 +188,7 @@ def active_llm_provider() -> str | None:
 class FallbackLlmClient(LLMClient):
     """
     Tries each configured provider in order and only raises once all of them
-    have failed, so a Groq outage quietly continues on Gemini.
+    have failed, so an outage quietly continues on the next provider.
 
     Streaming cannot always recover: once text has reached the client a
     provider switch would splice two different answers together, so a failure
@@ -248,18 +248,21 @@ _client_instance = None
 
 
 def _build_providers() -> list:
+    # Gemini is the default provider; the OpenAI-compatible endpoint (Groq)
+    # is the fallback. If GEMINI_API_KEY is unset, Groq simply becomes the
+    # only provider, so nothing breaks on a deployment without Gemini.
     providers = []
-
-    try:
-        providers.append(APILlmClient())
-    except ValueError as exc:
-        logger.info("Primary LLM not configured: %s", exc)
 
     if os.getenv("GEMINI_API_KEY"):
         try:
             providers.append(GeminiClient())
         except ValueError as exc:
-            logger.info("Gemini fallback not configured: %s", exc)
+            logger.info("Gemini provider not configured: %s", exc)
+
+    try:
+        providers.append(APILlmClient())
+    except ValueError as exc:
+        logger.info("Fallback LLM not configured: %s", exc)
 
     return providers
 
@@ -271,8 +274,8 @@ def get_llm_client() -> LLMClient:
         providers = _build_providers()
         if not providers:
             raise ValueError(
-                "No LLM provider configured. Set API_LLM_BASE_URL / "
-                "API_LLM_KEY / API_LLM_MODEL_NAME, or GEMINI_API_KEY."
+                "No LLM provider configured. Set GEMINI_API_KEY, or "
+                "API_LLM_BASE_URL / API_LLM_KEY / API_LLM_MODEL_NAME."
             )
         _client_instance = FallbackLlmClient(providers)
 
@@ -280,10 +283,10 @@ def get_llm_client() -> LLMClient:
 
 
 def configured_providers() -> list:
-    """Provider labels without making a network call, for diagnostics."""
+    """Provider labels in priority order, without a network call."""
     labels = []
-    if os.getenv("API_LLM_BASE_URL") and os.getenv("API_LLM_KEY"):
-        labels.append(f"primary:{os.getenv('API_LLM_MODEL_NAME')}")
     if os.getenv("GEMINI_API_KEY"):
         labels.append(f"gemini:{os.getenv('GEMINI_MODEL', 'gemini-2.5-flash')}")
+    if os.getenv("API_LLM_BASE_URL") and os.getenv("API_LLM_KEY"):
+        labels.append(f"fallback:{os.getenv('API_LLM_MODEL_NAME')}")
     return labels
