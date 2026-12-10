@@ -152,6 +152,20 @@ export default function Laxmi() {
       });
 
       if (!response.ok || !response.body) {
+        // A backend that predates /chat/stream answers 404 here. Fall back to
+        // the non-streaming route so a frontend deploy that lands before the
+        // backend one does not break chat for everyone.
+        if (response.status === 404 || response.status === 405) {
+          const res = await axios.post(`${API_BASE}/chat`, {
+            message: currentInput,
+            session_id: activeSessionId,
+          });
+          answer = res.data.reply;
+          renderAnswer(answer);
+          refreshSessions();
+          return;
+        }
+
         let detail = `Request failed (${response.status}).`;
         try {
           const payload = await response.json();
