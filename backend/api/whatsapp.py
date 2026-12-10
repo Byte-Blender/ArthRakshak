@@ -1,13 +1,11 @@
-# backend/api/saheli.py
-from fastapi import APIRouter, Form, Response
+# backend/api/whatsapp.py
+from fastapi import APIRouter, BackgroundTasks, Form, Response
 from twilio.twiml.messaging_response import MessagingResponse
-from agents.lakshmi import ask_lakshmi
-from db.models import GroupMember, Interaction, SHGGroup
+from twilio.rest import Client
+from agents.guide import ask_guide
+from db.models import GroupMember, Interaction
 from db.database import SessionLocal
 from datetime import datetime
-
-from fastapi import BackgroundTasks
-from twilio.rest import Client
 import os
 
 router = APIRouter()
@@ -54,11 +52,11 @@ def log_interaction(phone: str, group_id: str | None,
         db.close()
 
 
-def send_lakshmi_reply(phone: str, user_text: str, group_id):
-    result = ask_lakshmi(user_text)
+def send_guide_reply(phone: str, user_text: str, group_id):
+    result = ask_guide(user_text)
     reply_text = result["reply"]
     log_interaction(phone, group_id, user_text, reply_text)
-    
+
     client = Client(os.getenv("TWILIO_ACCOUNT_SID"), os.getenv("TWILIO_AUTH_TOKEN"))
     client.messages.create(
         from_=os.getenv("TWILIO_WHATSAPP_NUMBER"),
@@ -66,8 +64,12 @@ def send_lakshmi_reply(phone: str, user_text: str, group_id):
         body=reply_text
     )
 
-@router.post("/saheli/webhook")
-async def saheli_webhook(
+
+# /whatsapp/webhook is the new canonical URL. /saheli/webhook is kept because
+# the Twilio console is still pointed at it; remove it once that is updated.
+@router.post("/whatsapp/webhook")
+@router.post("/saheli/webhook", include_in_schema=False)
+async def whatsapp_webhook(
     background_tasks: BackgroundTasks,
     Body: str = Form(default=""),
     From: str = Form(...),
@@ -77,45 +79,11 @@ async def saheli_webhook(
     group_id = get_group_id(phone)
 
     if user_text:
-        background_tasks.add_task(send_lakshmi_reply, phone, user_text, group_id)
-        ack = "Saheli soch rahi hai... ek pal mein jawab aayega 🙏"
+        background_tasks.add_task(send_guide_reply, phone, user_text, group_id)
+        ack = "Guide soch raha hai... ek pal mein jawab aayega 🙏"
     else:
         ack = "Namaste! Kuch bhi poochho — savings, loans, ya sarkari yojana ke baare mein."
 
     twiml = MessagingResponse()
     twiml.message(ack)
     return Response(content=str(twiml), media_type="application/xml")
-
-
-# @router.post("/saheli/webhook")
-# async def saheli_webhook(
-#     Body: str = Form(default=""),
-#     From: str = Form(...),
-#     MediaUrl0: str = Form(default=None),
-#     MediaContentType0: str = Form(default=None),
-# ):
-#     phone = clean_phone(From)
-#     user_text = Body.strip()
-#     group_id = get_group_id(phone)
-
-#     if not user_text:
-#         reply_text = (
-#             "Namaste! Main Saheli hoon — aapki financial companion. "
-#             "Kuch bhi poochho — savings, loans, ya sarkari yojana ke baare mein."
-#         )
-#     else:
-#         result = ask_lakshmi(user_text)
-#         reply_text = result["reply"]
-#         # reply_text = "Saheli is working perfectly."
-#         log_interaction(phone, group_id, user_text, reply_text)
-
-#     twiml = MessagingResponse()
-#     twiml.message(reply_text)
-#     print("=" * 50)
-#     print("PHONE:", phone)
-#     print("MESSAGE:", user_text)
-#     print("REPLY:", reply_text)
-#     print("TWIML:")
-#     print(str(twiml))
-#     print("=" * 50)
-#     return Response(content=str(twiml), media_type="application/xml")

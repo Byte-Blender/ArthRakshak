@@ -5,8 +5,8 @@ import { BrowserRouter } from "react-router-dom";
 import { AuthProvider, ProtectedRoute, useAuth } from "./auth";
 import Auth from "./pages/Auth";
 import FinTwin from "./pages/FinTwin";
-import Lakshmi from "./pages/Laxmi";
-import Saheli from "./pages/Saheli";
+import Guide from "./pages/Guide";
+import Audit from "./pages/Audit";
 import { COLORS } from "./ui";
 
 function NavLinkItem({ to, children }) {
@@ -60,9 +60,9 @@ function Shell() {
 
         {user && (
           <>
-            <NavLinkItem to="/">Lakshmi</NavLinkItem>
+            <NavLinkItem to="/">Guide</NavLinkItem>
             <NavLinkItem to="/fintwin">FinTwin</NavLinkItem>
-            <NavLinkItem to="/saheli">Saheli</NavLinkItem>
+            <NavLinkItem to="/audit">Audit</NavLinkItem>
           </>
         )}
 
@@ -118,7 +118,7 @@ function Shell() {
           path="/"
           element={
             <ProtectedRoute>
-              <Lakshmi />
+              <Guide />
             </ProtectedRoute>
           }
         />
@@ -131,10 +131,10 @@ function Shell() {
           }
         />
         <Route
-          path="/saheli"
+          path="/audit"
           element={
             <ProtectedRoute>
-              <Saheli />
+              <Audit />
             </ProtectedRoute>
           }
         />
@@ -144,7 +144,7 @@ function Shell() {
             <div style={{ padding: 60, textAlign: "center", color: COLORS.muted }}>
               That page does not exist.{" "}
               <Link to="/" style={{ color: COLORS.primary }}>
-                Go to Lakshmi
+                Go to Guide
               </Link>
             </div>
           }

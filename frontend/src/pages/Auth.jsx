@@ -112,8 +112,8 @@ export default function Auth() {
             with a plan.
           </h1>
           <p style={{ margin: 0, fontSize: 14, lineHeight: 1.6, opacity: 0.85 }}>
-            Lakshmi answers your questions, FinTwin turns a target into a
-            daily plan, and Saheli shows exactly where the money leaks.
+            Guide answers your questions, FinTwin turns a target into a
+            daily plan, and Audit shows exactly where the money leaks.
           </p>
           <div
             style={{

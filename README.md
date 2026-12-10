@@ -17,7 +17,7 @@ Demo account: `demo@arthrakshak.in` / `demo12345` (change it with
   from the standard library — no external auth service
 - Chat history, goals and expenses are all scoped to the logged-in account
 
-### Lakshmi — RAG financial advisor
+### Guide — RAG financial advisor
 - Document ingestion pulls text out of PDFs with `pdfplumber` (`agents/document_ingest.py`)
 - 384-dim sentence-transformer embeddings (`agents/embeddings.py`)
 - Chunks stored in PostgreSQL with **pgvector**; retrieval returns the top-3 matches
@@ -36,7 +36,7 @@ Demo account: `demo@arthrakshak.in` / `demo12345` (change it with
   reply can never lose a number; the LLM only writes the reply
 - The plan is recomputed from current data on every read — nothing goes stale
 
-### Saheli — money-leak analysis
+### Audit — money-leak analysis
 - Reads the logged-in user's income, habits, logged expenses and active goal
 - Finds categories above a share-of-income guideline, small frequent spends,
   and the gap between what the goal needs and what is actually free
@@ -45,7 +45,7 @@ Demo account: `demo@arthrakshak.in` / `demo12345` (change it with
 - Numbers are deterministic; the LLM only writes the two-sentence verdict
 
 ### WhatsApp assistant
-- Twilio WhatsApp webhook (`api/saheli.py`) answering with the same knowledge
+- Twilio WhatsApp webhook (`api/whatsapp.py`) answering with the same knowledge
   base, for users without the web app
 
 ## LLM providers
@@ -68,9 +68,9 @@ frontend/   React 19 + Vite single-page app
 backend/
   main.py         FastAPI app, CORS config, /health, /health/deps
   api/auth.py     signup, login, session tokens, demo-account migration
-  api/routes.py   chat, FinTwin, Saheli endpoints
-  api/saheli.py   Twilio WhatsApp webhook
-  agents/         ingestion, embeddings, retrieval, LLM client, FinTwin, Saheli
+  api/routes.py   chat, FinTwin, Audit endpoints
+  api/whatsapp.py Twilio WhatsApp webhook
+  agents/         ingestion, embeddings, retrieval, LLM client, FinTwin, Audit
   db/             SQLAlchemy models and pgvector setup
 ```
 

@@ -6,7 +6,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 
 from api.routes import router
-from api.saheli import router as saheli_router
+from api.whatsapp import router as whatsapp_router
 from api.auth import router as auth_router, ensure_demo_account
 
 import logging
@@ -81,7 +81,7 @@ app.add_middleware(
 # API routes
 app.include_router(auth_router)
 app.include_router(router)
-app.include_router(saheli_router)
+app.include_router(whatsapp_router)
 
 
 # ── Schema bootstrap ──────────────────────────────────────

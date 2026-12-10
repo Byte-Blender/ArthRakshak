@@ -316,7 +316,7 @@ def ensure_demo_account() -> dict:
     - creates demo@arthrakshak.in if missing (password: DEMO_USER_PASSWORD,
       default "demo12345" — set the env var on the server to change it)
     - moves every ownerless chat session onto it
-    - seeds a small FinTwin history so the Saheli analysis has something to
+    - seeds a small FinTwin history so the Audit analysis has something to
       show on a fresh database
     """
     from db.models import ExpenseLog, FinTwinGoal, FinTwinProfile

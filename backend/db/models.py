@@ -91,7 +91,7 @@ class SeedingEvent(Base):
     total_group_size = Column(Integer, default=0)
  
  
-# Added for Lakshmi web-chat — multi-session history (ChatGPT-style sidebar)
+# Added for the web chat advisor — multi-session history (ChatGPT-style sidebar)
 class ChatSession(Base):
     __tablename__ = "chat_sessions"
  

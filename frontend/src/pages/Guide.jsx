@@ -1,4 +1,4 @@
-// File: frontend/src/pages/Laxmi.jsx
+// File: frontend/src/pages/Guide.jsx
 import { useEffect, useRef, useState } from "react";
 import axios from "axios";
 
@@ -35,7 +35,7 @@ function errorText(err) {
   return "Request failed.";
 }
 
-export default function Lakshmi() {
+export default function Guide() {
   const { user } = useAuth();
 
   const [sessions, setSessions] = useState([]);
@@ -369,7 +369,7 @@ export default function Lakshmi() {
         }}
       >
         <header style={{ marginBottom: 10 }}>
-          <h2 style={{ margin: 0, fontSize: 22 }}>Lakshmi</h2>
+          <h2 style={{ margin: 0, fontSize: 22 }}>Guide</h2>
           <p style={{ margin: "3px 0 0", color: COLORS.muted, fontSize: 13 }}>
             Plain-language answers on savings, credit, loans and schemes.
           </p>
@@ -425,7 +425,7 @@ export default function Lakshmi() {
           {!loading && messages.length === 0 && (
             <div style={{ marginTop: 18 }}>
               <p style={{ color: COLORS.muted, marginTop: 0 }}>
-                Ask Lakshmi anything. She will explain it simply and end with one
+                Ask Guide anything. It will explain it simply and end with one
                 thing you can do today.
               </p>
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
@@ -480,7 +480,7 @@ export default function Lakshmi() {
                   <RichText text={message.text} />
                 ) : (
                   <span style={{ color: COLORS.muted }}>
-                    {sending ? "Lakshmi is thinking…" : "…"}
+                    {sending ? "Guide is thinking…" : "…"}
                   </span>
                 )}
               </div>
@@ -500,7 +500,7 @@ export default function Lakshmi() {
                 sendMessage();
               }
             }}
-            placeholder="Ask Lakshmi…  (Enter to send, Shift+Enter for a new line)"
+            placeholder="Ask Guide…  (Enter to send, Shift+Enter for a new line)"
             rows={2}
             style={{ ...inputStyle, resize: "none", flex: 1 }}
           />

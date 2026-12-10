@@ -534,7 +534,7 @@ def compute_plan(
             "title": "Log every expense for the next 3 days",
             "detail": (
                 "Even small ones. Three days of data shows where money leaks, "
-                "which is what Saheli analyses."
+                "which is what Audit analyses."
             ),
         })
 
@@ -661,7 +661,7 @@ def fallback_reply(applied: list[str], snapshot: dict) -> str:
         )
 
     lines.append(
-        "Next step: log today's small spends — chai, auto, snacks — so Saheli "
+        "Next step: log today's small spends — chai, auto, snacks — so Audit "
         "can find the leaks."
     )
     return " ".join(lines)

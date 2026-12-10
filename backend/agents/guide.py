@@ -1,4 +1,4 @@
-# backend/agents/lakshmi.py
+# backend/agents/guide.py
 import logging
 import re
 
@@ -64,7 +64,7 @@ def retrieve_context(query: str, n_results: int = 3) -> str:
 
 
 # ── System prompt ─────────────────────────────────────────
-SYSTEM_PROMPT = """You are Lakshmi, a warm and friendly financial advisor for everyday Indians.
+SYSTEM_PROMPT = """You are Guide, a warm and friendly financial advisor for everyday Indians.
 
 Your rules, follow them strictly:
 1. Explain finances in simple, everyday language. Avoid jargon. If you must use a term, explain it immediately.
@@ -93,7 +93,7 @@ FLAGGED_PHRASES = [
 def apply_guardrail(response: str) -> str:
     for phrase in FLAGGED_PHRASES:
         if phrase.lower() in response.lower():
-            response += "\n\nNote: Lakshmi provides financial education only and does not recommend specific products."
+            response += "\n\nNote: Guide provides financial education only and does not recommend specific products."
             break
     return response
 
@@ -110,7 +110,7 @@ def build_prompt(message: str) -> tuple[str, str]:
     return prompt, context
 
 
-def ask_lakshmi(message: str) -> dict:
+def ask_guide(message: str) -> dict:
     prompt, context = build_prompt(message)
 
     client = get_llm_client()
@@ -120,11 +120,11 @@ def ask_lakshmi(message: str) -> dict:
     return {
         "reply": final_response,
         "context_used": context[:200] + "..." if context else "no relevant context found",
-        "agent": "lakshmi"
+        "agent": "guide"
     }
 
 
-def stream_lakshmi(message: str):
+def stream_guide(message: str):
     """
     Yields the answer as it is generated, so the UI can render tokens instead
     of waiting for the whole reply. Retrieval still happens up front, so the

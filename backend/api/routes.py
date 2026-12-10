@@ -15,8 +15,8 @@ from agents.fintwin import (
     get_profile,
     handle_message,
 )
-from agents.lakshmi import ask_lakshmi, stream_lakshmi, apply_guardrail
-from agents.saheli_analysis import analyse_user
+from agents.guide import ask_guide, stream_guide, apply_guardrail
+from agents.audit import analyse_user
 from api.auth import get_current_user
 from db.database import SessionLocal
 from db.models import (
@@ -66,7 +66,7 @@ def _get_or_create_session(db, session_id: str, user_id: str) -> ChatSession:
     return session
 
 
-# ── Lakshmi chat ─────────────────────────────────────────
+# ── Guide chat ──────────────────────────────────────────
 class ChatRequest(BaseModel):
     message: str
     session_id: str
@@ -90,7 +90,7 @@ def chat(req: ChatRequest, user: User = Depends(get_current_user)):
         db.add(ChatMessage(session_id=req.session_id, role="user", text=req.message))
         db.commit()
 
-        result = ask_lakshmi(req.message)
+        result = ask_guide(req.message)
 
         db.add(ChatMessage(session_id=req.session_id, role="bot", text=result["reply"]))
 
@@ -133,7 +133,7 @@ def chat_stream(req: ChatRequest, user: User = Depends(get_current_user)):
             db.commit()
 
             try:
-                for piece in stream_lakshmi(req.message):
+                for piece in stream_guide(req.message):
                     collected.append(piece)
                     yield _sse({"type": "delta", "text": piece})
             except Exception as exc:
@@ -548,9 +548,9 @@ def run_actions(
         db.close()
 
 
-# ── Saheli ───────────────────────────────────────────────
-@router.get("/saheli/analysis")
-def saheli_analysis(user: User = Depends(get_current_user)):
+# ── Audit ────────────────────────────────────────────────
+@router.get("/audit/analysis")
+def audit_analysis(user: User = Depends(get_current_user)):
     db = SessionLocal()
     try:
         return analyse_user(db, user.id)

@@ -1,4 +1,4 @@
-// File: frontend/src/pages/Saheli.jsx
+// File: frontend/src/pages/Audit.jsx
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import axios from "axios";
@@ -23,7 +23,7 @@ function errorText(err) {
   return "Could not load the analysis.";
 }
 
-export default function Saheli() {
+export default function Audit() {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -36,7 +36,7 @@ export default function Saheli() {
     setLoading(true);
     setError(null);
     try {
-      const res = await axios.get(`${API_BASE}/saheli/analysis`);
+      const res = await axios.get(`${API_BASE}/audit/analysis`);
       setData(res.data);
     } catch (err) {
       setError(errorText(err));
@@ -66,7 +66,7 @@ export default function Saheli() {
         }}
       >
         <div>
-          <h2 style={{ margin: 0, fontSize: 24 }}>Saheli</h2>
+          <h2 style={{ margin: 0, fontSize: 24 }}>Audit</h2>
           <p style={{ margin: "4px 0 0", color: COLORS.muted, fontSize: 13 }}>
             Where your money leaks, why the goal slips, and what to change first.
           </p>
@@ -91,7 +91,7 @@ export default function Saheli() {
       {!error && data && !data.ready && (
         <Card title="Not enough data yet">
           <p style={{ color: COLORS.muted, marginTop: 0 }}>
-            Saheli needs two things before it can find leaks:
+            Audit needs two things before it can find leaks:
           </p>
           <ul style={{ color: COLORS.text, paddingLeft: 20 }}>
             {data.missing?.includes("income") && (

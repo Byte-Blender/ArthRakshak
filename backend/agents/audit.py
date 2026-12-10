@@ -1,6 +1,6 @@
-# backend/agents/saheli_analysis.py
+# backend/agents/audit.py
 """
-Saheli's money-leak analysis.
+Audit's money-leak analysis.
 
 Replaces the old trust graph: instead of scoring who influences whom in a
 WhatsApp group, this reads the logged-in person's FinTwin data and explains
@@ -250,7 +250,7 @@ def _deterministic_summary(result: dict, leaks: list, goal: dict | None) -> str:
 def _summary(result: dict, leaks: list, goal: dict | None) -> str:
     fallback = _deterministic_summary(result, leaks, goal)
 
-    prompt = f"""You are Saheli, a warm but honest money coach for an Indian user.
+    prompt = f"""You are Audit, a warm but honest money coach for an Indian user.
 Using ONLY the numbers below, write 2 sentences (max 55 words) naming the
 biggest reason the person is not reaching their savings goal. Plain English,
 ₹ amounts, no product recommendations, no judgement.
@@ -273,7 +273,7 @@ Return only the two sentences.
         if answer.strip():
             return answer.strip()
     except Exception as exc:
-        logger.warning("Saheli summary fell back to deterministic text: %s", exc)
+        logger.warning("Audit summary fell back to deterministic text: %s", exc)
 
     return fallback
 
