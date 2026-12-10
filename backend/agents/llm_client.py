@@ -1,6 +1,7 @@
 # backend/agents/llm_client.py
 
 import json
+import logging
 import os
 import requests
 from abc import ABC, abstractmethod
@@ -8,6 +9,10 @@ from dotenv import load_dotenv
 
 env_path = os.path.join(os.path.dirname(__file__), "../.env")
 load_dotenv(dotenv_path=env_path)
+
+logger = logging.getLogger(__name__)
+
+GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
 
 
 class LLMClient(ABC):
@@ -36,18 +41,21 @@ class LLMClient(ABC):
 class APILlmClient(LLMClient):
     """
     Calls an OpenAI-compatible chat completions API.
-    Works with Groq, OpenAI, Azure OpenAI, and other compatible providers.
+    Works with Groq, OpenAI, Azure OpenAI, Gemini's compatibility layer and
+    other providers.
     """
 
     def __init__(
         self,
         base_url: str = None,
         api_key: str = None,
-        model_name: str = None
+        model_name: str = None,
+        label: str = None,
     ):
         self.base_url = base_url or os.getenv("API_LLM_BASE_URL")
         self.api_key = api_key or os.getenv("API_LLM_KEY")
         self.model_name = model_name or os.getenv("API_LLM_MODEL_NAME")
+        self.label = label or self.model_name
 
         if not self.base_url:
             raise ValueError("API_LLM_BASE_URL must be set")
@@ -85,10 +93,12 @@ class APILlmClient(LLMClient):
         }
 
         response = requests.post(
-            f"{self.base_url}/chat/completions",
+            f"{self.base_url.rstrip('/')}/chat/completions",
             json=self._payload(prompt, max_tokens, temperature),
             headers=headers,
-            timeout=60
+            # short connect timeout so a dead provider falls through to the
+            # next one quickly; long read timeout for slow generations
+            timeout=(10, 60)
         )
 
         response.raise_for_status()
@@ -118,10 +128,10 @@ class APILlmClient(LLMClient):
         }
 
         with requests.post(
-            f"{self.base_url}/chat/completions",
+            f"{self.base_url.rstrip('/')}/chat/completions",
             json=self._payload(prompt, max_tokens, temperature, stream=True),
             headers=headers,
-            timeout=60,
+            timeout=(10, 60),
             stream=True,
         ) as response:
 
@@ -154,14 +164,126 @@ class APILlmClient(LLMClient):
                     yield piece
 
 
-# Cached API client instance
+class GeminiClient(APILlmClient):
+    """Gemini through Google's OpenAI-compatible endpoint."""
+
+    def __init__(self):
+        model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+        super().__init__(
+            base_url=os.getenv("GEMINI_BASE_URL", GEMINI_BASE_URL),
+            api_key=os.getenv("GEMINI_API_KEY"),
+            model_name=model,
+            label=f"gemini:{model}",
+        )
+
+
+# Which provider actually produced the last answer, for /health/deps.
+_active_provider = None
+
+
+def active_llm_provider() -> str | None:
+    return _active_provider
+
+
+class FallbackLlmClient(LLMClient):
+    """
+    Tries each configured provider in order and only raises once all of them
+    have failed, so a Groq outage quietly continues on Gemini.
+
+    Streaming cannot always recover: once text has reached the client a
+    provider switch would splice two different answers together, so a failure
+    after the first token is raised instead.
+    """
+
+    def __init__(self, providers):
+        self.providers = providers
+
+    def generate(self, prompt: str, max_tokens: int = 400, temperature: float = 0.3) -> str:
+        global _active_provider
+
+        failures = []
+        for client in self.providers:
+            try:
+                answer = client.generate(prompt, max_tokens, temperature)
+                if answer and answer.strip():
+                    _active_provider = client.label
+                    return answer
+                failures.append(f"{client.label}: empty response")
+            except Exception as exc:
+                logger.warning("LLM provider %s failed: %s", client.label, exc)
+                failures.append(f"{client.label}: {type(exc).__name__}: {exc}")
+
+        raise RuntimeError("All LLM providers failed -> " + " | ".join(failures))
+
+    def generate_stream(self, prompt: str, max_tokens: int = 400, temperature: float = 0.3):
+        global _active_provider
+
+        failures = []
+        for client in self.providers:
+            emitted = False
+            try:
+                for piece in client.generate_stream(prompt, max_tokens, temperature):
+                    emitted = True
+                    _active_provider = client.label
+                    yield piece
+                if emitted:
+                    return
+                failures.append(f"{client.label}: empty stream")
+            except Exception as exc:
+                logger.warning("LLM stream %s failed: %s", client.label, exc)
+                if emitted:
+                    # Part of an answer is already on screen; switching
+                    # providers now would produce two answers stitched together.
+                    raise RuntimeError(
+                        f"{client.label} failed mid-stream after partial output: "
+                        f"{type(exc).__name__}: {exc}"
+                    ) from exc
+                failures.append(f"{client.label}: {type(exc).__name__}: {exc}")
+
+        raise RuntimeError("All LLM providers failed -> " + " | ".join(failures))
+
+
+# Cached client instance
 _client_instance = None
+
+
+def _build_providers() -> list:
+    providers = []
+
+    try:
+        providers.append(APILlmClient())
+    except ValueError as exc:
+        logger.info("Primary LLM not configured: %s", exc)
+
+    if os.getenv("GEMINI_API_KEY"):
+        try:
+            providers.append(GeminiClient())
+        except ValueError as exc:
+            logger.info("Gemini fallback not configured: %s", exc)
+
+    return providers
 
 
 def get_llm_client() -> LLMClient:
     global _client_instance
 
     if _client_instance is None:
-        _client_instance = APILlmClient()
+        providers = _build_providers()
+        if not providers:
+            raise ValueError(
+                "No LLM provider configured. Set API_LLM_BASE_URL / "
+                "API_LLM_KEY / API_LLM_MODEL_NAME, or GEMINI_API_KEY."
+            )
+        _client_instance = FallbackLlmClient(providers)
 
     return _client_instance
+
+
+def configured_providers() -> list:
+    """Provider labels without making a network call, for diagnostics."""
+    labels = []
+    if os.getenv("API_LLM_BASE_URL") and os.getenv("API_LLM_KEY"):
+        labels.append(f"primary:{os.getenv('API_LLM_MODEL_NAME')}")
+    if os.getenv("GEMINI_API_KEY"):
+        labels.append(f"gemini:{os.getenv('GEMINI_MODEL', 'gemini-2.5-flash')}")
+    return labels

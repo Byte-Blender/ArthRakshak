@@ -7,6 +7,7 @@ from starlette.responses import JSONResponse
 
 from api.routes import router
 from api.saheli import router as saheli_router
+from api.auth import router as auth_router, ensure_demo_account
 
 import logging
 import os
@@ -78,6 +79,7 @@ app.add_middleware(
 
 
 # API routes
+app.include_router(auth_router)
 app.include_router(router)
 app.include_router(saheli_router)
 
@@ -96,6 +98,19 @@ def bootstrap_database():
     except Exception as exc:
         logger.error("Database bootstrap failed: %s: %s", type(exc).__name__, exc)
         traceback.print_exc()
+        return
+
+    # One-time backfill: give ownerless chat sessions an owner and create the
+    # demo account. A failure here must not stop the service from booting.
+    try:
+        summary = ensure_demo_account()
+        logger.info(
+            "Demo account ready (created=%s, sessions_claimed=%s, seeded=%s).",
+            summary["user_created"], summary["sessions_claimed"],
+            summary["demo_seeded"],
+        )
+    except Exception as exc:
+        logger.error("Demo account setup failed: %s: %s", type(exc).__name__, exc)
 
 
 # Health check
@@ -113,6 +128,7 @@ def health():
 # it distinguishes a platform/cold-start problem from a bad key.
 CONFIG_KEYS = [
     "DATABASE_URL",
+    "AUTH_SECRET",
     "EMBEDDING_BASE_URL",
     "EMBEDDING_API_KEY",
     "EMBEDDING_MODEL",
@@ -120,6 +136,8 @@ CONFIG_KEYS = [
     "API_LLM_BASE_URL",
     "API_LLM_KEY",
     "API_LLM_MODEL_NAME",
+    "GEMINI_API_KEY",
+    "GEMINI_MODEL",
     "TWILIO_ACCOUNT_SID",
     "TWILIO_AUTH_TOKEN",
     "TWILIO_WHATSAPP_NUMBER",
@@ -172,13 +190,17 @@ def health_deps():
     # budget on hidden reasoning tokens; at 5 the content came back empty and
     # the check reported a healthy provider as down.
     try:
-        from agents.llm_client import get_llm_client
+        from agents.llm_client import (
+            active_llm_provider, configured_providers, get_llm_client,
+        )
         answer = get_llm_client().generate(
             "Reply with the single word: ok", max_tokens=128, temperature=0
         )
         result["dependencies"]["llm"] = {
             "ok": bool(answer),
             "sample": answer[:60],
+            "provider": active_llm_provider(),
+            "configured": configured_providers(),
         }
         if not answer:
             result["dependencies"]["llm"]["hint"] = (
