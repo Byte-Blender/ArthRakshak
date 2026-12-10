@@ -11,7 +11,7 @@ A financial-literacy platform for self-help groups (SHGs): a retrieval-augmented
 - 384-dim sentence-transformer embeddings (`agents/embeddings.py`)
 - Chunks stored in PostgreSQL with **pgvector**; retrieval returns the top-3 matches
 - Answers are generated from the retrieved context through a pluggable LLM client (hosted API or local `llama.cpp`)
-- Served by FastAPI (`api/routes.py`)
+- Served by FastAPI (`api/routes.py`); `POST /chat/stream` streams the answer over Server-Sent Events, `POST /chat` stays for non-streaming clients
 
 ### Saheli — WhatsApp financial assistant
 - Twilio WhatsApp webhook (`api/saheli.py`), handling text and voice input

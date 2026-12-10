@@ -99,14 +99,19 @@ def apply_guardrail(response: str) -> str:
 
 
 # ── Main agent function — backend-agnostic ────────────────
-def ask_lakshmi(message: str) -> dict:
+def build_prompt(message: str) -> tuple[str, str]:
+    """Returns (prompt, context) so streaming and non-streaming share retrieval."""
     context = retrieve_context(message)
-
     prompt = PROMPT_TEMPLATE.format(
         system=SYSTEM_PROMPT,
         context=context,
         question=message
     )
+    return prompt, context
+
+
+def ask_lakshmi(message: str) -> dict:
+    prompt, context = build_prompt(message)
 
     client = get_llm_client()
     raw_response = client.generate(prompt, max_tokens=800, temperature=0.3)
@@ -117,3 +122,15 @@ def ask_lakshmi(message: str) -> dict:
         "context_used": context[:200] + "..." if context else "no relevant context found",
         "agent": "lakshmi"
     }
+
+
+def stream_lakshmi(message: str):
+    """
+    Yields the answer as it is generated, so the UI can render tokens instead
+    of waiting for the whole reply. Retrieval still happens up front, so the
+    first token arrives only after the embeddings call — that latency is
+    unavoidable and is handled by the UI's "thinking" state.
+    """
+    prompt, _context = build_prompt(message)
+    client = get_llm_client()
+    yield from client.generate_stream(prompt, max_tokens=800, temperature=0.3)

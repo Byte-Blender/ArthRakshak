@@ -4,17 +4,30 @@ import axios from "axios";
  
 const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:8000";
  
-// Turn an axios failure into something a human can act on.
+// Turn a failed request into something a human can act on.
+// Covers both axios errors (session/history calls) and fetch failures from the
+// streaming endpoint, which throw plain Errors carrying the backend's detail.
+function isTransportFailure(err) {
+  return (
+    err?.code === "ERR_NETWORK" ||
+    err?.name === "TypeError" || // fetch: "Failed to fetch"
+    (!err?.response && !err?.message)
+  );
+}
+
 function errorText(err) {
   const detail = err?.response?.data?.detail;
   if (detail) return `Backend error: ${detail}`;
-  if (err?.code === "ERR_NETWORK" || !err?.response) {
+
+  if (isTransportFailure(err)) {
     return (
       "Backend not reachable. If it is on a free host, the server may be " +
       "asleep and take up to a minute to wake up — press Retry."
     );
   }
-  return `Request failed (${err.response.status}).`;
+
+  if (err?.message) return `Backend error: ${err.message}`;
+  return "Request failed.";
 }
  
 export default function Laxmi() {
@@ -24,6 +37,7 @@ export default function Laxmi() {
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [sending, setSending] = useState(false);
  
   // On first load: fetch all sessions, pick the most recent one (or create one if none exist)
   useEffect(() => {
@@ -103,31 +117,122 @@ export default function Laxmi() {
   };
  
   const sendMessage = async () => {
-    if (!input.trim() || !activeSessionId) return;
+    if (!input.trim() || !activeSessionId || sending) return;
     setError(null);
- 
-    const userMsg = { role: "user", text: input };
-    setMessages((prev) => [...prev, userMsg]);
- 
+
     const currentInput = input;
     setInput("");
- 
-    try {
-      const res = await axios.post(`${API_BASE}/chat`, {
-        message: currentInput,
-        session_id: activeSessionId,
+    setSending(true);
+
+    // the empty bot bubble is the streaming placeholder
+    setMessages((prev) => [
+      ...prev,
+      { role: "user", text: currentInput },
+      { role: "bot", text: "" },
+    ]);
+
+    let answer = "";
+
+    const renderAnswer = (text) => {
+      setMessages((prev) => {
+        const next = [...prev];
+        next[next.length - 1] = { role: "bot", text };
+        return next;
       });
- 
-      setMessages((prev) => [...prev, { role: "bot", text: res.data.reply }]);
- 
+    };
+
+    try {
+      const response = await fetch(`${API_BASE}/chat/stream`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          message: currentInput,
+          session_id: activeSessionId,
+        }),
+      });
+
+      if (!response.ok || !response.body) {
+        let detail = `Request failed (${response.status}).`;
+        try {
+          const payload = await response.json();
+          if (payload.detail) detail = payload.detail;
+        } catch {
+          // non-JSON error body — keep the status message
+        }
+        throw new Error(detail);
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+
+      const handleFrame = (frame) => {
+        const line = frame.split("\n").find((l) => l.startsWith("data:"));
+        if (!line) return;
+
+        let payload;
+        try {
+          payload = JSON.parse(line.slice(5).trim());
+        } catch {
+          return;
+        }
+
+        if (payload.type === "delta") {
+          answer += payload.text;
+          renderAnswer(answer);
+        } else if (payload.type === "done") {
+          answer = payload.reply; // authoritative version, incl. guardrail note
+          renderAnswer(answer);
+        } else if (payload.type === "error") {
+          setError(`Backend error: ${payload.detail}`);
+        }
+      };
+
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+
+        buffer += decoder.decode(value, { stream: true });
+
+        let boundary;
+        while ((boundary = buffer.indexOf("\n\n")) !== -1) {
+          handleFrame(buffer.slice(0, boundary));
+          buffer = buffer.slice(boundary + 2);
+        }
+      }
+
+      if (buffer.trim()) handleFrame(buffer);
+
+      if (!answer) {
+        setMessages((prev) => {
+          const next = [...prev];
+          if (next.length && next[next.length - 1].role === "bot" && !next[next.length - 1].text) {
+            next.pop();
+          }
+          return next;
+        });
+      }
+
       // pick up the auto-generated title / updated ordering after the first message
       refreshSessions();
     } catch (err) {
-      setMessages((prev) => [
-        ...prev,
-        { role: "bot", text: "Backend not reachable." },
-      ]);
+      setMessages((prev) => {
+        const next = [...prev];
+        if (next.length && next[next.length - 1].role === "bot" && !next[next.length - 1].text) {
+          next.pop();
+        }
+        return next;
+      });
       setError(errorText(err));
+      if (isTransportFailure(err)) {
+        // keep the failed turn visible instead of a silent gap
+        setMessages((prev) => [
+          ...prev,
+          { role: "bot", text: "Backend not reachable." },
+        ]);
+      }
+    } finally {
+      setSending(false);
     }
   };
  
@@ -279,7 +384,7 @@ export default function Laxmi() {
                   display: "inline-block",
                 }}
               >
-                {m.text}
+                {m.text || "…"}
               </span>
             </div>
           ))}
@@ -301,16 +406,18 @@ export default function Laxmi() {
  
           <button
             onClick={sendMessage}
+            disabled={sending}
             style={{
               padding: "12px 18px",
               borderRadius: 8,
               border: "none",
               background: "#6C63FF",
               color: "white",
-              cursor: "pointer",
+              cursor: sending ? "default" : "pointer",
+              opacity: sending ? 0.6 : 1,
             }}
           >
-            Send
+            {sending ? "…" : "Send"}
           </button>
         </div>
       </div>

@@ -1,5 +1,6 @@
 # backend/agents/llm_client.py
 
+import json
 import os
 import requests
 from abc import ABC, abstractmethod
@@ -19,6 +20,16 @@ class LLMClient(ABC):
         max_tokens: int = 400,
         temperature: float = 0.3
     ) -> str:
+        ...
+
+    @abstractmethod
+    def generate_stream(
+        self,
+        prompt: str,
+        max_tokens: int = 400,
+        temperature: float = 0.3
+    ):
+        """Yields response text incrementally, as the model produces it."""
         ...
 
 
@@ -47,6 +58,20 @@ class APILlmClient(LLMClient):
         if not self.model_name:
             raise ValueError("API_LLM_MODEL_NAME must be set")
 
+    def _payload(self, prompt: str, max_tokens: int, temperature: float, stream: bool = False) -> dict:
+        return {
+            "model": self.model_name,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": prompt
+                }
+            ],
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+            **({"stream": True} if stream else {}),
+        }
+
     def generate(
         self,
         prompt: str,
@@ -59,21 +84,9 @@ class APILlmClient(LLMClient):
             "Content-Type": "application/json"
         }
 
-        payload = {
-            "model": self.model_name,
-            "messages": [
-                {
-                    "role": "user",
-                    "content": prompt
-                }
-            ],
-            "max_tokens": max_tokens,
-            "temperature": temperature
-        }
-
         response = requests.post(
             f"{self.base_url}/chat/completions",
-            json=payload,
+            json=self._payload(prompt, max_tokens, temperature),
             headers=headers,
             timeout=60
         )
@@ -83,6 +96,62 @@ class APILlmClient(LLMClient):
         result = response.json()
 
         return result["choices"][0]["message"]["content"].strip()
+
+    def generate_stream(
+        self,
+        prompt: str,
+        max_tokens: int = 400,
+        temperature: float = 0.3
+    ):
+        """
+        Yields text deltas from a Server-Sent-Events response.
+
+        Only the delta content is surfaced; role-only deltas, keep-alives and
+        the terminal [DONE] marker are skipped. A non-200 reply is turned into
+        an exception carrying the provider's message, so the caller can show
+        something better than a truncated answer.
+        """
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+            "Accept": "text/event-stream",
+        }
+
+        with requests.post(
+            f"{self.base_url}/chat/completions",
+            json=self._payload(prompt, max_tokens, temperature, stream=True),
+            headers=headers,
+            timeout=60,
+            stream=True,
+        ) as response:
+
+            if response.status_code != 200:
+                raise RuntimeError(
+                    f"LLM provider returned HTTP {response.status_code}: "
+                    f"{response.text[:300].strip()}"
+                )
+
+            for raw_line in response.iter_lines(decode_unicode=True):
+                if not raw_line or not raw_line.startswith("data:"):
+                    continue
+
+                data = raw_line[len("data:"):].strip()
+                if data == "[DONE]":
+                    break
+
+                try:
+                    parsed = json.loads(data)
+                except ValueError:
+                    continue
+
+                choices = parsed.get("choices") or []
+                if not choices:
+                    continue
+
+                delta = choices[0].get("delta") or {}
+                piece = delta.get("content")
+                if piece:
+                    yield piece
 
 
 # Cached API client instance

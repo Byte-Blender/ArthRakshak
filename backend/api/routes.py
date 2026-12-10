@@ -1,7 +1,11 @@
 # backend/api/routes.py
+import json
+import logging
+
 from fastapi import APIRouter
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
-from agents.lakshmi import ask_lakshmi
+from agents.lakshmi import ask_lakshmi, stream_lakshmi, apply_guardrail
 from agents.trust_graph import (
     identify_top_connector, get_graph_data,
     seed_information, update_reach, explain_connector
@@ -14,6 +18,25 @@ from db.models import SHGGroup, GroupMember
 from db.database import SessionLocal
  
 router = APIRouter()
+logger = logging.getLogger(__name__)
+
+
+def _sse(payload: dict) -> str:
+    """One Server-Sent-Events frame."""
+    return f"data: {json.dumps(payload)}\n\n"
+
+
+def _get_or_create_session(db, session_id: str) -> ChatSession:
+    session = db.query(ChatSession).filter_by(id=session_id).first()
+    if not session:
+        session = ChatSession(id=session_id, title="New Chat")
+        db.add(session)
+        db.commit()
+    return session
+
+
+def _title_from(message: str) -> str:
+    return message[:40] + ("..." if len(message) > 40 else "")
  
 class ChatRequest(BaseModel):
     message: str
@@ -27,11 +50,7 @@ class ChatResponse(BaseModel):
 def chat(req: ChatRequest):
     db = SessionLocal()
     try:
-        session = db.query(ChatSession).filter_by(id=req.session_id).first()
-        if not session:
-            session = ChatSession(id=req.session_id, title="New Chat")
-            db.add(session)
-            db.commit()
+        session = _get_or_create_session(db, req.session_id)
  
         db.add(ChatMessage(session_id=req.session_id, role="user", text=req.message))
         db.commit()
@@ -42,7 +61,7 @@ def chat(req: ChatRequest):
  
         # auto-title the session from the first user message
         if session.title == "New Chat":
-            session.title = req.message[:40] + ("..." if len(req.message) > 40 else "")
+            session.title = _title_from(req.message)
         session.updated_at = datetime.utcnow()
  
         db.commit()
@@ -50,6 +69,85 @@ def chat(req: ChatRequest):
         db.close()
  
     return ChatResponse(reply=result["reply"], agent=result["agent"])
+
+
+@router.post("/chat/stream")
+def chat_stream(req: ChatRequest):
+    """
+    Same contract as /chat, but the answer is streamed token by token as
+    Server-Sent Events:
+
+        data: {"type": "delta", "text": "..."}   (repeated)
+        data: {"type": "done",  "reply": "..."}  (final, full text)
+        data: {"type": "error", "detail": "..."} (provider failure)
+
+    The user message is persisted immediately, so a refresh mid-answer keeps
+    it. Whatever text arrived is saved even if the client disconnects.
+    """
+    def event_stream():
+        db = SessionLocal()
+        collected = []
+        saved = False
+
+        try:
+            session = _get_or_create_session(db, req.session_id)
+
+            db.add(ChatMessage(session_id=req.session_id, role="user", text=req.message))
+            if session.title == "New Chat":
+                session.title = _title_from(req.message)
+            session.updated_at = datetime.utcnow()
+            db.commit()
+
+            try:
+                for piece in stream_lakshmi(req.message):
+                    collected.append(piece)
+                    yield _sse({"type": "delta", "text": piece})
+            except Exception as exc:
+                logger.exception("Streaming answer failed")
+                yield _sse({
+                    "type": "error",
+                    "detail": f"{type(exc).__name__}: {exc}",
+                })
+                return
+
+            raw = "".join(collected)
+            final = apply_guardrail(raw)
+
+            # the guardrail may append a disclaimer; deliver it as a last delta
+            trailing = final[len(raw):]
+            if trailing:
+                yield _sse({"type": "delta", "text": trailing})
+
+            db.add(ChatMessage(session_id=req.session_id, role="bot", text=final))
+            session.updated_at = datetime.utcnow()
+            db.commit()
+            saved = True
+
+            yield _sse({"type": "done", "reply": final})
+
+        finally:
+            if not saved and collected:
+                try:
+                    db.add(ChatMessage(
+                        session_id=req.session_id,
+                        role="bot",
+                        text="".join(collected),
+                    ))
+                    db.commit()
+                except Exception:
+                    db.rollback()
+            db.close()
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            # tell nginx-style proxies not to buffer the stream
+            "X-Accel-Buffering": "no",
+        },
+    )
  
  
 @router.get("/chat/history/{session_id}")
