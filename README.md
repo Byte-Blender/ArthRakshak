@@ -50,6 +50,29 @@ npm run dev
 
 The front-end dev server runs on `http://localhost:5173`, which is already in the API's CORS allow-list.
 
+## Deployment
+
+**Backend (Render).** Set these environment variables in the service settings — the repo's `.env` is git-ignored and does not exist on the host:
+
+| Variable | Purpose |
+| --- | --- |
+| `DATABASE_URL` | Supabase connection string, `postgresql+psycopg2://...` (use the **Session pooler** host) |
+| `EMBEDDING_BASE_URL` | OpenAI-compatible embeddings base, e.g. `https://api.cloudflare.com/client/v4/accounts/<ACCOUNT_ID>/ai/v1` |
+| `EMBEDDING_API_KEY` | Token for that endpoint |
+| `EMBEDDING_MODEL` | e.g. `@cf/baai/bge-small-en-v1.5` (384 dims, same as the pgvector column) |
+| `HF_API_KEY` | Fallback embeddings provider, only used if the three vars above are unset |
+| `API_LLM_BASE_URL` / `API_LLM_KEY` / `API_LLM_MODEL_NAME` | OpenAI-compatible LLM endpoint |
+| `TWILIO_ACCOUNT_SID` / `TWILIO_AUTH_TOKEN` / `TWILIO_WHATSAPP_NUMBER` | WhatsApp webhook (optional) |
+| `FRONTEND_URL` | Extra allowed CORS origin, if the frontend domain changes |
+
+Switching embedding model means the stored vectors are no longer comparable — clear `financial_docs` and re-run `data/seed/ingest_pdfs.py`. Keep the width at 384 unless you also alter the `Vector(384)` column (`EMBEDDING_DIM` documents the expectation).
+
+Start command: `uvicorn main:app --host 0.0.0.0 --port $PORT`. Tables and the `vector` extension are created on boot, so a fresh Supabase project works without running the seed scripts.
+
+**Frontend (Vercel).** `VITE_API_BASE` must be set to the public backend URL — Vite inlines it at build time, so adding it does nothing until you redeploy.
+
+**Checking a deploy.** `GET /health/deps` reports whether each dependency is configured and reachable (no secrets echoed). Free Render instances sleep after ~15 minutes idle; the first request afterwards can take 60–90 seconds, so keep a keep-alive ping running if the demo link is public.
+
 ## Stack
 
 `Python` · `FastAPI` · `PostgreSQL` · `pgvector` · `SQLAlchemy` · `sentence-transformers` · `NetworkX` · `Twilio` · `React` · `Vite`

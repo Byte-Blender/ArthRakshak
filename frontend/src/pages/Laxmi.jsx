@@ -4,12 +4,26 @@ import axios from "axios";
  
 const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:8000";
  
+// Turn an axios failure into something a human can act on.
+function errorText(err) {
+  const detail = err?.response?.data?.detail;
+  if (detail) return `Backend error: ${detail}`;
+  if (err?.code === "ERR_NETWORK" || !err?.response) {
+    return (
+      "Backend not reachable. If it is on a free host, the server may be " +
+      "asleep and take up to a minute to wake up — press Retry."
+    );
+  }
+  return `Request failed (${err.response.status}).`;
+}
+ 
 export default function Laxmi() {
   const [sessions, setSessions] = useState([]);
   const [activeSessionId, setActiveSessionId] = useState(null);
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
  
   // On first load: fetch all sessions, pick the most recent one (or create one if none exist)
   useEffect(() => {
@@ -23,7 +37,10 @@ export default function Laxmi() {
           await startNewChat();
         }
       } catch (err) {
-        // backend unreachable — still let the user type, sendMessage will show the error
+        // Backend unreachable or still booting. Free-tier hosts sleep, so the
+        // first request can take up to ~90s — worth saying out loud instead of
+        // showing an empty conversation.
+        setError(errorText(err));
         setLoading(false);
       }
     };
@@ -87,6 +104,7 @@ export default function Laxmi() {
  
   const sendMessage = async () => {
     if (!input.trim() || !activeSessionId) return;
+    setError(null);
  
     const userMsg = { role: "user", text: input };
     setMessages((prev) => [...prev, userMsg]);
@@ -109,6 +127,7 @@ export default function Laxmi() {
         ...prev,
         { role: "bot", text: "Backend not reachable." },
       ]);
+      setError(errorText(err));
     }
   };
  
@@ -198,8 +217,46 @@ export default function Laxmi() {
               Loading conversation...
             </div>
           )}
+
+          {error && (
+            <div
+              style={{
+                background: "#fff4f4",
+                border: "1px solid #e0a0a0",
+                color: "#a33",
+                borderRadius: 8,
+                padding: "10px 14px",
+                marginBottom: 12,
+                fontSize: 14,
+                display: "flex",
+                gap: 12,
+                alignItems: "center",
+                justifyContent: "space-between",
+              }}
+            >
+              <span>{error}</span>
+              <button
+                onClick={() => {
+                  setError(null);
+                  setLoading(true);
+                  window.location.reload();
+                }}
+                style={{
+                  border: "1px solid #a33",
+                  background: "transparent",
+                  color: "#a33",
+                  borderRadius: 6,
+                  padding: "4px 10px",
+                  cursor: "pointer",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                Retry
+              </button>
+            </div>
+          )}
  
-          {!loading && messages.length === 0 && (
+          {!loading && !error && messages.length === 0 && (
             <div style={{ textAlign: "center", color: "#888", marginTop: 20 }}>
               Ask Lakshmi anything about savings, credit, loans, or government schemes.
             </div>

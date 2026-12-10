@@ -1,14 +1,56 @@
 # backend/agents/lakshmi.py
-from sqlalchemy import select
+import logging
+import re
+
+from sqlalchemy import or_, select
 from db.database import SessionLocal
 from db.models import FinancialDoc
 from agents.embeddings import embed_text
 from agents.llm_client import get_llm_client
 
+logger = logging.getLogger(__name__)
 
-# ── RAG retrieval — unchanged, already confirmed working ──
+
+def _keyword_context(query: str, n_results: int = 3) -> str:
+    """
+    Degraded retrieval used when the embeddings provider is unavailable
+    (no HF credits, network down, bad key). Ranks document chunks by how many
+    of the query's keywords they contain, so answers stay grounded in the
+    knowledge base instead of the whole chat failing.
+    """
+    terms = [t.lower() for t in re.findall(r"[A-Za-z]{3,}", query)][:6]
+    if not terms:
+        return ""
+
+    db = SessionLocal()
+    try:
+        matches = db.scalars(
+            select(FinancialDoc)
+            .where(or_(*[FinancialDoc.content.ilike(f"%{t}%") for t in terms]))
+            .limit(40)
+        ).all()
+    finally:
+        db.close()
+
+    if not matches:
+        return ""
+
+    def score(doc: FinancialDoc) -> int:
+        lowered = doc.content.lower()
+        return sum(1 for t in terms if t in lowered)
+
+    ranked = sorted(matches, key=score, reverse=True)
+    return "\n\n".join(doc.content for doc in ranked[:n_results])
+
+
+# ── RAG retrieval ─────────────────────────────────────────
 def retrieve_context(query: str, n_results: int = 3) -> str:
-    query_embedding = embed_text(query)
+    try:
+        query_embedding = embed_text(query)
+    except Exception as exc:
+        logger.warning("Semantic retrieval unavailable (%s) — using keyword fallback", exc)
+        return _keyword_context(query, n_results)
+
     db = SessionLocal()
     try:
         results = db.scalars(

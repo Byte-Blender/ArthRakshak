@@ -16,7 +16,12 @@ export default function Saheli() {
       const res = await axios.get(`${API_BASE}/trust-graph`);
       setData(res.data);
     } catch (err) {
-      setError("Backend not reachable.");
+      const detail = err?.response?.data?.detail;
+      setError(
+        detail
+          ? `Backend error: ${detail}`
+          : "Backend not reachable. If it is on a free host, the server may be asleep and take up to a minute to wake up — press Refresh."
+      );
     } finally {
       setLoading(false);
     }
