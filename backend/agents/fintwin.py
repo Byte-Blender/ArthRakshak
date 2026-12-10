@@ -468,8 +468,16 @@ def compute_plan(
 
     if goal and goal.get("target_amount"):
         remaining = max(goal["target_amount"] - (goal.get("saved_amount") or 0), 0)
-        if goal.get("deadline"):
-            days_left = (goal["deadline"] - today).days
+        deadline = goal.get("deadline")
+        # The snapshot serialises the deadline to an ISO string for the API, so
+        # accept both a date and a string here (a str - date raises TypeError).
+        if isinstance(deadline, str):
+            try:
+                deadline = date.fromisoformat(deadline)
+            except ValueError:
+                deadline = None
+        if deadline:
+            days_left = (deadline - today).days
             months_left = max(days_left, 1) / 30.44
         else:
             months_left = 1.0
