@@ -95,6 +95,10 @@ def bootstrap_database():
         from db.models import init_db
         init_db()
         logger.info("Database schema ready.")
+        # PGVector creates its own langchain_pg_* tables and collection.
+        from agents.vectorstore import get_vectorstore
+        get_vectorstore()
+        logger.info("LangChain vector store ready.")
     except Exception as exc:
         logger.error("Database bootstrap failed: %s: %s", type(exc).__name__, exc)
         traceback.print_exc()
@@ -175,10 +179,11 @@ def health_deps():
 
     # 2. Embeddings provider (also proves the key works, not just exists)
     try:
-        from agents.embeddings import embed_text, active_provider, active_model
-        vector = embed_text("ping")
+        from agents.embeddings import get_embeddings, active_model
+        embeddings = get_embeddings()
+        vector = embeddings.embed_documents(["ping"])[0]
         result["dependencies"]["embeddings"] = {
-            "ok": True, "dim": len(vector), "provider": active_provider(),
+            "ok": True, "dim": len(vector), "provider": embeddings.active_provider(),
             "model": active_model(),
         }
     except Exception as exc:
@@ -191,12 +196,14 @@ def health_deps():
     # budget on hidden reasoning tokens; at 5 the content came back empty and
     # the check reported a healthy provider as down.
     try:
+        from langchain_core.output_parsers import StrOutputParser
         from agents.llm_client import (
-            active_llm_provider, configured_providers, get_llm_client,
+            active_llm_provider, configured_providers, get_chat_model,
         )
-        answer = get_llm_client().generate(
-            "Reply with the single word: ok", max_tokens=128, temperature=0
-        )
+        answer = (
+            get_chat_model(max_tokens=128, temperature=0)
+            | StrOutputParser()
+        ).invoke("Reply with the single word: ok").strip()
         result["dependencies"]["llm"] = {
             "ok": bool(answer),
             "sample": answer[:60],

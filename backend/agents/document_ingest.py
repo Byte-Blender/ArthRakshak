@@ -1,6 +1,6 @@
 # backend/agents/document_ingest.py
 """
-PDF -> retrievable chunks, with enough structure preserved to cite them.
+PDF -> LangChain `Document`s, with enough structure preserved to cite them.
 
 Financial PDFs are not prose: they have numbered sections, headings, bullet
 lists and tables. A fixed 500-character window cuts through all of that, so a
@@ -9,12 +9,17 @@ different topic. The chunker here works on *blocks* (heading / table row /
 list item / paragraph) that are never split internally, starts a new chunk at
 every heading, and prefixes each chunk with its heading so the chunk still
 makes sense on its own.
+
+`FinancialPDFLoader` is a LangChain `BaseLoader`: it yields `Document` objects
+whose metadata carries source, page, section and chunk_index.
 """
 import logging
 import os
 import re
 
 import pdfplumber
+from langchain_core.document_loaders import BaseLoader
+from langchain_core.documents import Document
 
 logger = logging.getLogger(__name__)
 
@@ -236,16 +241,46 @@ def chunk_text(text: str, chunk_size: int = 500, overlap: int = 50) -> list:
     return chunks
 
 
-def process_pdf(pdf_path: str, max_chars: int = 800, overlap: int = 100) -> list[dict]:
+class FinancialPDFLoader(BaseLoader):
     """
-    Full pipeline: PDF -> blocks -> chunks with page/section metadata.
-    Returns [{"content", "page", "section", "chunk_index"}].
+    LangChain document loader: a PDF becomes `Document`s with metadata
+    {source, page, section, chunk_index}.
     """
-    pages = extract_pages_from_pdf(pdf_path)
-    if not pages:
-        return []
 
-    chunks = chunk_blocks(page_blocks(pages), max_chars=max_chars, overlap=overlap)
-    if not chunks:
-        logger.warning("%s produced no chunks from %d pages", os.path.basename(pdf_path), len(pages))
-    return chunks
+    def __init__(self, file_path: str, max_chars: int = 800, overlap: int = 100):
+        self.file_path = file_path
+        self.max_chars = max_chars
+        self.overlap = overlap
+
+    def lazy_load(self):
+        pages = extract_pages_from_pdf(self.file_path)
+        if not pages:
+            return
+
+        chunks = chunk_blocks(
+            page_blocks(pages), max_chars=self.max_chars, overlap=self.overlap
+        )
+        if not chunks:
+            logger.warning(
+                "%s produced no chunks from %d pages",
+                os.path.basename(self.file_path), len(pages),
+            )
+
+        source = os.path.basename(self.file_path)
+        for chunk in chunks:
+            yield Document(
+                page_content=chunk["content"],
+                metadata={
+                    "source": source,
+                    "page": chunk["page"],
+                    "section": chunk["section"],
+                    "chunk_index": chunk["chunk_index"],
+                },
+            )
+
+
+def process_pdf(pdf_path: str, max_chars: int = 800, overlap: int = 100) -> list[Document]:
+    """Full pipeline: PDF -> LangChain Documents with page/section metadata."""
+    return list(
+        FinancialPDFLoader(pdf_path, max_chars=max_chars, overlap=overlap).lazy_load()
+    )

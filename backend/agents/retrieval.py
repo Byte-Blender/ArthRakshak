@@ -1,33 +1,40 @@
 # backend/agents/retrieval.py
 """
-The retrieval half of RAG: find chunks, decide whether they are good enough,
-diversify them, and hand back citations.
+The retrieval half of RAG, built as LangChain runnables over PGVector.
 
 Pipeline:
-  1. embed the query and pull a *wide* candidate pool (default 15) by cosine
-     distance — cheap, and wide enough for reranking to have something to do;
-  2. drop candidates below MIN_SIMILARITY, so an out-of-scope question returns
-     nothing instead of three irrelevant chunks;
-  3. rerank the survivors: a local cross-encoder when RERANK_MODEL is set,
-     otherwise a BM25 keyword blend over the candidate pool. Vector similarity
-     answers "is this topically related"; a reranker answers "does this
-     actually answer the question";
-  4. pick the final k with MMR so three near-duplicate chunks from one page
+  1. `GuideRetriever` (a LangChain `BaseRetriever`) embeds the query and
+     fetches a wide candidate pool (default 15) from the PGVector store —
+     cheap, and wide enough for reranking to have something to do;
+  2. `SimilarityThresholdCompressor` drops candidates below MIN_SIMILARITY,
+     so an out-of-scope question returns nothing instead of three irrelevant
+     chunks;
+  3. `RerankCompressor` reranks the survivors: a local cross-encoder when
+     RERANK_MODEL is set, otherwise a BM25 keyword blend over the pool;
+  4. `MmrCompressor` picks the final k with maximal marginal relevance, using
+     the stored vectors (fetched by id) so near-duplicate chunks from one page
      cannot crowd out complementary ones;
-  5. return the chunks with source / page / section so the answer can cite
-     them, and a `degraded` flag when semantic search was unavailable.
+  5. `retrieve()` returns the chunks with source / page / section so the
+     answer can cite them, and a `degraded` flag when semantic search was
+     unavailable.
 """
+
 import logging
 import math
 import os
 import re
 from collections import Counter
 
-from sqlalchemy import or_, select
+from langchain_core.documents import BaseDocumentCompressor, Document
+from langchain_core.retrievers import BaseRetriever
+from pydantic import PrivateAttr
 
-from agents.embeddings import active_model, embed_text
-from db.database import SessionLocal
-from db.models import FinancialDoc
+from agents.embeddings import active_model
+from agents.vectorstore import (
+    embeddings_for_ids,
+    get_vectorstore,
+    keyword_search_documents,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -54,15 +61,6 @@ _cross_encoder = None
 
 
 # ── Candidate generation ──────────────────────────────────
-def _as_list(vector) -> list:
-    """pgvector hands back numpy arrays or lists depending on the driver."""
-    if vector is None:
-        return []
-    if hasattr(vector, "tolist"):
-        return vector.tolist()
-    return list(vector)
-
-
 def _cosine(a: list, b: list) -> float:
     if not a or not b or len(a) != len(b):
         return 0.0
@@ -71,35 +69,21 @@ def _cosine(a: list, b: list) -> float:
     return dot / norm if norm else 0.0
 
 
-def _semantic_candidates(query: str, pool: int) -> list[dict]:
-    query_embedding = embed_text(query, kind="query")
-    distance = FinancialDoc.embedding.cosine_distance(query_embedding).label("distance")
-
-    db = SessionLocal()
-    try:
-        rows = db.execute(
-            select(FinancialDoc, distance).order_by(distance).limit(pool)
-        ).all()
-    finally:
-        db.close()
-
-    candidates = []
-    for doc, dist in rows:
-        similarity = 1.0 - float(dist)
-        candidates.append({
-            "id": doc.id,
-            "content": doc.content,
-            "source": doc.source,
-            "page": doc.page,
-            "section": doc.section,
-            "similarity": round(similarity, 4),
-            "embedding": _as_list(doc.embedding),
-            "stored_model": doc.embedding_model,
-        })
-    return candidates
+def _semantic_documents(query: str, pool: int) -> list[Document]:
+    """Vector candidate fetch through the PGVector store."""
+    rows = get_vectorstore().similarity_search_with_score(query, k=pool)
+    documents = []
+    for doc, distance in rows:
+        metadata = dict(doc.metadata or {})
+        metadata["similarity"] = round(1.0 - float(distance), 4)
+        documents.append(
+            Document(id=str(doc.id) if doc.id is not None else None,
+                     page_content=doc.page_content, metadata=metadata)
+        )
+    return documents
 
 
-def _keyword_candidates(query: str, pool: int) -> list[dict]:
+def _keyword_documents(query: str, pool: int) -> list[Document]:
     """
     Degraded retrieval used when the embeddings provider is unavailable (no
     credits, network down, bad key). Ranks chunks by keyword overlap so answers
@@ -109,36 +93,20 @@ def _keyword_candidates(query: str, pool: int) -> list[dict]:
     if not terms:
         return []
 
-    db = SessionLocal()
-    try:
-        docs = db.scalars(
-            select(FinancialDoc)
-            .where(or_(*[FinancialDoc.content.ilike(f"%{t}%") for t in terms]))
-            .limit(60)
-        ).all()
-    finally:
-        db.close()
-
     scored = []
-    for doc in docs:
-        lowered = doc.content.lower()
-        hits = sum(1 for t in terms if t in lowered)
+    for doc in keyword_search_documents(terms, limit=60):
+        lowered = doc.page_content.lower()
+        hits = sum(1 for term in terms if term in lowered)
         # A single incidental word is not a match; require a third of the
         # terms (or the only term, for a one-word query).
         if hits < min(2, len(terms)):
             continue
-        scored.append({
-            "id": doc.id,
-            "content": doc.content,
-            "source": doc.source,
-            "page": doc.page,
-            "section": doc.section,
-            "similarity": None,
-            "embedding": [],
-            "keyword_hits": hits,
-        })
+        metadata = dict(doc.metadata or {})
+        metadata["similarity"] = None
+        metadata["keyword_hits"] = hits
+        scored.append(Document(id=doc.id, page_content=doc.page_content, metadata=metadata))
 
-    scored.sort(key=lambda c: c["keyword_hits"], reverse=True)
+    scored.sort(key=lambda d: d.metadata["keyword_hits"], reverse=True)
     return scored[:pool]
 
 
@@ -212,69 +180,189 @@ def _cross_encoder_scores(query: str, texts: list[str]):
     return [(v - low) / (high - low) for v in values]
 
 
-def rerank(query: str, candidates: list[dict]) -> list[dict]:
-    """Blends vector similarity with a lexical/cross-encoder score in place."""
-    if not candidates:
-        return candidates
+class SimilarityThresholdCompressor(BaseDocumentCompressor):
+    """Drops candidates below the cosine similarity cut-off."""
 
-    texts = [c["content"] for c in candidates]
-    lexical = _cross_encoder_scores(query, texts)
-    if lexical is not None:
-        for candidate, score in zip(candidates, lexical):
-            similarity = candidate["similarity"] or 0.0
-            candidate["score"] = round(0.7 * score + 0.3 * similarity, 4)
-        return candidates
+    min_similarity: float = MIN_SIMILARITY
 
-    bm25 = _bm25_scores(query, texts)
-    for candidate, score in zip(candidates, bm25):
-        similarity = candidate["similarity"]
-        if similarity is None:  # keyword fallback has no vector score
-            candidate["score"] = round(score, 4)
-        else:
-            candidate["score"] = round(0.65 * similarity + 0.35 * score, 4)
-    return candidates
+    def compress_documents(
+        self, documents, query, callbacks=None
+    ) -> list[Document]:
+        kept = []
+        for doc in documents:
+            similarity = doc.metadata.get("similarity")
+            if similarity is None or similarity >= self.min_similarity:
+                kept.append(doc)
+        return kept
+
+
+class RerankCompressor(BaseDocumentCompressor):
+    """Blends vector similarity with a lexical/cross-encoder score."""
+
+    def compress_documents(
+        self, documents, query, callbacks=None
+    ) -> list[Document]:
+        documents = list(documents)
+        if not documents:
+            return documents
+
+        texts = [doc.page_content for doc in documents]
+        lexical = _cross_encoder_scores(query, texts)
+        if lexical is not None:
+            for doc, score in zip(documents, lexical):
+                similarity = doc.metadata.get("similarity") or 0.0
+                doc.metadata["score"] = round(0.7 * score + 0.3 * similarity, 4)
+            return documents
+
+        bm25 = _bm25_scores(query, texts)
+        for doc, score in zip(documents, bm25):
+            similarity = doc.metadata.get("similarity")
+            if similarity is None:  # keyword fallback has no vector score
+                doc.metadata["score"] = round(score, 4)
+            else:
+                doc.metadata["score"] = round(0.65 * similarity + 0.35 * score, 4)
+        return documents
 
 
 # ── Diversity ─────────────────────────────────────────────
-def mmr(candidates: list[dict], k: int, lam: float = MMR_LAMBDA) -> list[dict]:
+class MmrCompressor(BaseDocumentCompressor):
     """
     Maximal Marginal Relevance: repeatedly take the candidate with the best
     relevance-vs-similarity-to-already-picked trade-off. Candidates without
     vectors (keyword fallback) are ranked on relevance alone.
     """
-    pool = sorted(candidates, key=lambda c: c["score"], reverse=True)
-    selected: list[dict] = []
 
-    while pool and len(selected) < k:
-        best_index, best_value = 0, -math.inf
-        for index, candidate in enumerate(pool):
-            relevance = candidate["score"]
-            redundancy = 0.0
-            if candidate["embedding"] and selected:
-                picked = [p["embedding"] for p in selected if p["embedding"]]
-                if picked:
-                    redundancy = max(
-                        _cosine(candidate["embedding"], vector) for vector in picked
-                    )
-            value = lam * relevance - (1 - lam) * redundancy
-            if value > best_value:
-                best_index, best_value = index, value
+    k: int = TOP_K
+    lam: float = MMR_LAMBDA
 
-        selected.append(pool.pop(best_index))
+    def compress_documents(
+        self, documents, query, callbacks=None
+    ) -> list[Document]:
+        pool = sorted(
+            documents,
+            key=lambda doc: doc.metadata.get("score") or 0.0,
+            reverse=True,
+        )
+        if not pool:
+            return []
 
-    return selected
+        # Stored vectors give the redundancy term its cosine similarity. The
+        # embeddings provider is not called again here.
+        semantic_ids = [
+            str(doc.id) for doc in pool
+            if doc.id is not None and doc.metadata.get("similarity") is not None
+        ]
+        try:
+            stored = embeddings_for_ids(semantic_ids)
+        except Exception as exc:
+            logger.warning("MMR embeddings unavailable (%s) — relevance only", exc)
+            stored = {}
+
+        for doc in pool:
+            if doc.metadata.get("similarity") is None:
+                doc.metadata["_embedding"] = []
+            else:
+                doc.metadata["_embedding"] = stored.get(str(doc.id), [])
+
+        selected: list[Document] = []
+        while pool and len(selected) < self.k:
+            picked = [
+                doc.metadata["_embedding"] for doc in selected
+                if doc.metadata.get("_embedding")
+            ]
+            best_index, best_value = 0, -math.inf
+            for index, candidate in enumerate(pool):
+                relevance = candidate.metadata.get("score") or 0.0
+                redundancy = 0.0
+                vector = candidate.metadata.get("_embedding")
+                if vector and picked:
+                    redundancy = max(_cosine(vector, chosen) for chosen in picked)
+                value = self.lam * relevance - (1 - self.lam) * redundancy
+                if value > best_value:
+                    best_index, best_value = index, value
+            selected.append(pool.pop(best_index))
+
+        for doc in selected:
+            doc.metadata.pop("_embedding", None)
+        return selected
+
+
+# ── Retriever ─────────────────────────────────────────────
+class GuideRetriever(BaseRetriever):
+    """
+    LangChain retriever for Guide: PGVector candidate fetch with keyword
+    fallback, then threshold -> rerank -> MMR compressors in one `invoke()`.
+    """
+
+    k: int = TOP_K
+    pool: int = CANDIDATE_POOL
+    min_similarity: float = MIN_SIMILARITY
+
+    _degraded: bool = PrivateAttr(default=False)
+    _reason: str | None = PrivateAttr(default=None)
+
+    def _get_relevant_documents(self, query: str, *, run_manager=None) -> list[Document]:
+        self._degraded = False
+        self._reason = None
+
+        try:
+            candidates = _semantic_documents(query, self.pool)
+        except Exception as exc:
+            logger.warning(
+                "Semantic retrieval unavailable (%s) — using keyword fallback", exc
+            )
+            self._degraded = True
+            candidates = _keyword_documents(query, self.pool)
+            if not candidates:
+                self._reason = (
+                    f"embeddings unavailable and no keyword match: {exc}"
+                )
+                return []
+            self._reason = "embeddings unavailable; keyword retrieval used"
+            relevant = candidates
+        else:
+            stale = {
+                doc.metadata.get("embedding_model")
+                for doc in candidates
+                if doc.metadata.get("embedding_model")
+                and doc.metadata.get("embedding_model") != active_model()
+            }
+            relevant = SimilarityThresholdCompressor(
+                min_similarity=self.min_similarity
+            ).compress_documents(candidates, query)
+            if not relevant:
+                best = max(
+                    (doc.metadata.get("similarity") or 0.0 for doc in candidates),
+                    default=0.0,
+                )
+                self._reason = (
+                    f"no chunk above similarity {self.min_similarity:.2f} "
+                    f"(best {best:.2f})"
+                )
+                return []
+            if stale:
+                self._reason = (
+                    "stored chunks were embedded with "
+                    f"{', '.join(sorted(stale))} but the active model is "
+                    f"{active_model()} — re-ingest PDFs (data/seed/ingest_pdfs.py)"
+                )
+                logger.warning("Embedding model mismatch: %s", self._reason)
+
+        reranked = RerankCompressor().compress_documents(relevant, query)
+        return MmrCompressor(k=self.k).compress_documents(reranked, query)
 
 
 # ── Public API ────────────────────────────────────────────
-def _public(candidate: dict) -> dict:
+def _doc_to_chunk(doc: Document) -> dict:
+    metadata = doc.metadata or {}
     return {
-        "id": candidate["id"],
-        "source": candidate["source"],
-        "page": candidate["page"],
-        "section": candidate["section"],
-        "similarity": candidate["similarity"],
-        "score": candidate.get("score"),
-        "content": candidate["content"],
+        "id": doc.id if doc.id is not None else metadata.get("id"),
+        "source": metadata.get("source"),
+        "page": metadata.get("page"),
+        "section": metadata.get("section"),
+        "similarity": metadata.get("similarity"),
+        "score": metadata.get("score"),
+        "content": doc.page_content,
     }
 
 
@@ -285,62 +373,16 @@ def retrieve(query: str, k: int = TOP_K, pool: int = CANDIDATE_POOL,
     `chunks` is empty when nothing is relevant enough — that is a real answer
     ("I don't have this in my knowledge base"), not an error.
     """
-    try:
-        candidates = _semantic_candidates(query, pool)
-    except Exception as exc:
-        logger.warning("Semantic retrieval unavailable (%s) — using keyword fallback", exc)
-        candidates = _keyword_candidates(query, pool)
-        if not candidates:
-            return {
-                "chunks": [], "context": "", "sources": [],
-                "degraded": True,
-                "reason": f"embeddings unavailable and no keyword match: {exc}",
-            }
-        ranked = mmr(rerank(query, candidates), k)
-        return {
-            "chunks": ranked,
-            "context": format_context(ranked),
-            "sources": [_source(index, c) for index, c in enumerate(ranked, start=1)],
-            "degraded": True,
-            "reason": "embeddings unavailable; keyword retrieval used",
-        }
-
-    stale = {
-        c["stored_model"] for c in candidates
-        if c["stored_model"] and c["stored_model"] != active_model()
-    }
-
-    relevant = [
-        c for c in candidates
-        if c["similarity"] is not None and c["similarity"] >= min_similarity
-    ]
-
-    if not relevant:
-        return {
-            "chunks": [], "context": "", "sources": [],
-            "degraded": False,
-            "reason": (
-                f"no chunk above similarity {min_similarity:.2f} "
-                f"(best {max((c['similarity'] for c in candidates), default=0):.2f})"
-            ),
-        }
-
-    ranked = mmr(rerank(query, relevant), k)
-    reason = None
-    if stale:
-        reason = (
-            "stored chunks were embedded with "
-            f"{', '.join(sorted(stale))} but the active model is "
-            f"{active_model()} — re-ingest financial_docs"
-        )
-        logger.warning("Embedding model mismatch: %s", reason)
+    retriever = GuideRetriever(k=k, pool=pool, min_similarity=min_similarity)
+    documents = retriever.invoke(query)
+    chunks = [_doc_to_chunk(doc) for doc in documents]
 
     return {
-        "chunks": ranked,
-        "context": format_context(ranked),
-        "sources": [_source(index, c) for index, c in enumerate(ranked, start=1)],
-        "degraded": False,
-        "reason": reason,
+        "chunks": chunks,
+        "context": format_context(chunks),
+        "sources": [_source(index, chunk) for index, chunk in enumerate(chunks, start=1)],
+        "degraded": retriever._degraded,
+        "reason": retriever._reason,
     }
 
 

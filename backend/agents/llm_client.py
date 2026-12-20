@@ -1,292 +1,254 @@
 # backend/agents/llm_client.py
+"""
+LLM access through LangChain chat models.
 
-import json
+Gemini (langchain-google-genai) is the default provider; the fallback is an
+OpenAI-compatible endpoint — `ChatGroq` when API_LLM_BASE_URL points at Groq,
+otherwise `ChatOpenAI` for any compatible base URL (OpenAI, Azure, another
+gateway). The order and env vars are unchanged from before.
+
+Chains get a runnable from `get_chat_model(max_tokens=..., temperature=...)`
+and pipe a prompt into it, e.g. `prompt | get_chat_model() | StrOutputParser()`.
+Non-streaming calls use LangChain's `.with_fallbacks([...])`; streaming keeps
+an explicit "no provider switch after the first token" guard because splicing
+two models' output into one answer is worse than an error.
+"""
+
 import logging
 import os
-import requests
-from abc import ABC, abstractmethod
-from dotenv import load_dotenv
+from collections.abc import Iterator
+from typing import Any
 
-env_path = os.path.join(os.path.dirname(__file__), "../.env")
-load_dotenv(dotenv_path=env_path)
+from dotenv import load_dotenv
+from langchain_core.callbacks import BaseCallbackHandler
+from langchain_core.output_parsers import StrOutputParser
+from langchain_core.runnables import Runnable
+
+load_dotenv(os.path.join(os.path.dirname(__file__), "../.env"))
 
 logger = logging.getLogger(__name__)
 
-GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
-
-
-class LLMClient(ABC):
-    """Interface for the LLM client."""
-
-    @abstractmethod
-    def generate(
-        self,
-        prompt: str,
-        max_tokens: int = 400,
-        temperature: float = 0.3
-    ) -> str:
-        ...
-
-    @abstractmethod
-    def generate_stream(
-        self,
-        prompt: str,
-        max_tokens: int = 400,
-        temperature: float = 0.3
-    ):
-        """Yields response text incrementally, as the model produces it."""
-        ...
-
-
-class APILlmClient(LLMClient):
-    """
-    Calls an OpenAI-compatible chat completions API.
-    Works with Groq, OpenAI, Azure OpenAI, Gemini's compatibility layer and
-    other providers.
-    """
-
-    def __init__(
-        self,
-        base_url: str = None,
-        api_key: str = None,
-        model_name: str = None,
-        label: str = None,
-    ):
-        self.base_url = base_url or os.getenv("API_LLM_BASE_URL")
-        self.api_key = api_key or os.getenv("API_LLM_KEY")
-        self.model_name = model_name or os.getenv("API_LLM_MODEL_NAME")
-        self.label = label or self.model_name
-
-        if not self.base_url:
-            raise ValueError("API_LLM_BASE_URL must be set")
-
-        if not self.api_key:
-            raise ValueError("API_LLM_KEY must be set")
-
-        if not self.model_name:
-            raise ValueError("API_LLM_MODEL_NAME must be set")
-
-    def _payload(self, prompt: str, max_tokens: int, temperature: float, stream: bool = False) -> dict:
-        return {
-            "model": self.model_name,
-            "messages": [
-                {
-                    "role": "user",
-                    "content": prompt
-                }
-            ],
-            "max_tokens": max_tokens,
-            "temperature": temperature,
-            **({"stream": True} if stream else {}),
-        }
-
-    def generate(
-        self,
-        prompt: str,
-        max_tokens: int = 400,
-        temperature: float = 0.3
-    ) -> str:
-
-        headers = {
-            "Authorization": f"Bearer {self.api_key}",
-            "Content-Type": "application/json"
-        }
-
-        response = requests.post(
-            f"{self.base_url.rstrip('/')}/chat/completions",
-            json=self._payload(prompt, max_tokens, temperature),
-            headers=headers,
-            # short connect timeout so a dead provider falls through to the
-            # next one quickly; long read timeout for slow generations
-            timeout=(10, 60)
-        )
-
-        response.raise_for_status()
-
-        result = response.json()
-
-        return result["choices"][0]["message"]["content"].strip()
-
-    def generate_stream(
-        self,
-        prompt: str,
-        max_tokens: int = 400,
-        temperature: float = 0.3
-    ):
-        """
-        Yields text deltas from a Server-Sent-Events response.
-
-        Only the delta content is surfaced; role-only deltas, keep-alives and
-        the terminal [DONE] marker are skipped. A non-200 reply is turned into
-        an exception carrying the provider's message, so the caller can show
-        something better than a truncated answer.
-        """
-        headers = {
-            "Authorization": f"Bearer {self.api_key}",
-            "Content-Type": "application/json",
-            "Accept": "text/event-stream",
-        }
-
-        with requests.post(
-            f"{self.base_url.rstrip('/')}/chat/completions",
-            json=self._payload(prompt, max_tokens, temperature, stream=True),
-            headers=headers,
-            timeout=(10, 60),
-            stream=True,
-        ) as response:
-
-            if response.status_code != 200:
-                raise RuntimeError(
-                    f"LLM provider returned HTTP {response.status_code}: "
-                    f"{response.text[:300].strip()}"
-                )
-
-            for raw_line in response.iter_lines(decode_unicode=True):
-                if not raw_line or not raw_line.startswith("data:"):
-                    continue
-
-                data = raw_line[len("data:"):].strip()
-                if data == "[DONE]":
-                    break
-
-                try:
-                    parsed = json.loads(data)
-                except ValueError:
-                    continue
-
-                choices = parsed.get("choices") or []
-                if not choices:
-                    continue
-
-                delta = choices[0].get("delta") or {}
-                piece = delta.get("content")
-                if piece:
-                    yield piece
-
-
-class GeminiClient(APILlmClient):
-    """Gemini through Google's OpenAI-compatible endpoint."""
-
-    def __init__(self):
-        model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
-        super().__init__(
-            base_url=os.getenv("GEMINI_BASE_URL", GEMINI_BASE_URL),
-            api_key=os.getenv("GEMINI_API_KEY"),
-            model_name=model,
-            label=f"gemini:{model}",
-        )
-
+GEMINI_DEFAULT_MODEL = "gemini-2.5-flash"
+REQUEST_TIMEOUT = 60
+HEALTH_PROMPT = "Reply with the single word: ok"
 
 # Which provider actually produced the last answer, for /health/deps.
-_active_provider = None
+_active_provider: str | None = None
 
 
 def active_llm_provider() -> str | None:
     return _active_provider
 
 
-class FallbackLlmClient(LLMClient):
-    """
-    Tries each configured provider in order and only raises once all of them
-    have failed, so an outage quietly continues on the next provider.
+class _ProviderTracker(BaseCallbackHandler):
+    """Records which chat model started answering (the last one to start wins,
+    which is the fallback when the primary failed)."""
 
-    Streaming cannot always recover: once text has reached the client a
-    provider switch would splice two different answers together, so a failure
-    after the first token is raised instead.
-    """
-
-    def __init__(self, providers):
-        self.providers = providers
-
-    def generate(self, prompt: str, max_tokens: int = 400, temperature: float = 0.3) -> str:
+    def on_chat_model_start(
+        self, serialized, messages, *, run_id=None, tags=None, metadata=None, **kwargs
+    ):
         global _active_provider
-
-        failures = []
-        for client in self.providers:
-            try:
-                answer = client.generate(prompt, max_tokens, temperature)
-                if answer and answer.strip():
-                    _active_provider = client.label
-                    return answer
-                failures.append(f"{client.label}: empty response")
-            except Exception as exc:
-                logger.warning("LLM provider %s failed: %s", client.label, exc)
-                failures.append(f"{client.label}: {type(exc).__name__}: {exc}")
-
-        raise RuntimeError("All LLM providers failed -> " + " | ".join(failures))
-
-    def generate_stream(self, prompt: str, max_tokens: int = 400, temperature: float = 0.3):
-        global _active_provider
-
-        failures = []
-        for client in self.providers:
-            emitted = False
-            try:
-                for piece in client.generate_stream(prompt, max_tokens, temperature):
-                    emitted = True
-                    _active_provider = client.label
-                    yield piece
-                if emitted:
-                    return
-                failures.append(f"{client.label}: empty stream")
-            except Exception as exc:
-                logger.warning("LLM stream %s failed: %s", client.label, exc)
-                if emitted:
-                    # Part of an answer is already on screen; switching
-                    # providers now would produce two answers stitched together.
-                    raise RuntimeError(
-                        f"{client.label} failed mid-stream after partial output: "
-                        f"{type(exc).__name__}: {exc}"
-                    ) from exc
-                failures.append(f"{client.label}: {type(exc).__name__}: {exc}")
-
-        raise RuntimeError("All LLM providers failed -> " + " | ".join(failures))
+        label = (metadata or {}).get("provider_label")
+        if label:
+            _active_provider = label
 
 
-# Cached client instance
-_client_instance = None
+_tracker = _ProviderTracker()
 
 
-def _build_providers() -> list:
-    # Gemini is the default provider; the OpenAI-compatible endpoint (Groq)
-    # is the fallback. If GEMINI_API_KEY is unset, Groq simply becomes the
-    # only provider, so nothing breaks on a deployment without Gemini.
-    providers = []
+# ── Provider configuration ────────────────────────────────
+def _provider_specs() -> list[dict]:
+    """Configured providers in priority order: Gemini first, fallback second."""
+    specs: list[dict] = []
 
     if os.getenv("GEMINI_API_KEY"):
-        try:
-            providers.append(GeminiClient())
-        except ValueError as exc:
-            logger.info("Gemini provider not configured: %s", exc)
+        model = (os.getenv("GEMINI_MODEL") or GEMINI_DEFAULT_MODEL).strip()
+        specs.append({
+            "kind": "gemini",
+            "label": f"gemini:{model}",
+            "model": model,
+            "api_key": os.getenv("GEMINI_API_KEY"),
+        })
 
-    try:
-        providers.append(APILlmClient())
-    except ValueError as exc:
-        logger.info("Fallback LLM not configured: %s", exc)
+    base_url = os.getenv("API_LLM_BASE_URL")
+    api_key = os.getenv("API_LLM_KEY")
+    model_name = os.getenv("API_LLM_MODEL_NAME")
+    if base_url and api_key and model_name:
+        kind = "groq" if "groq.com" in base_url.lower() else "openai"
+        specs.append({
+            "kind": kind,
+            "label": model_name,
+            "model": model_name,
+            "base_url": base_url,
+            "api_key": api_key,
+        })
 
-    return providers
-
-
-def get_llm_client() -> LLMClient:
-    global _client_instance
-
-    if _client_instance is None:
-        providers = _build_providers()
-        if not providers:
-            raise ValueError(
-                "No LLM provider configured. Set GEMINI_API_KEY, or "
-                "API_LLM_BASE_URL / API_LLM_KEY / API_LLM_MODEL_NAME."
-            )
-        _client_instance = FallbackLlmClient(providers)
-
-    return _client_instance
+    return specs
 
 
-def configured_providers() -> list:
+def configured_providers() -> list[str]:
     """Provider labels in priority order, without a network call."""
     labels = []
     if os.getenv("GEMINI_API_KEY"):
-        labels.append(f"gemini:{os.getenv('GEMINI_MODEL', 'gemini-2.5-flash')}")
+        labels.append(f"gemini:{os.getenv('GEMINI_MODEL', GEMINI_DEFAULT_MODEL)}")
     if os.getenv("API_LLM_BASE_URL") and os.getenv("API_LLM_KEY"):
         labels.append(f"fallback:{os.getenv('API_LLM_MODEL_NAME')}")
     return labels
+
+
+def _build_model(spec: dict, max_tokens: int, temperature: float):
+    """Instantiate one LangChain chat model for a provider spec."""
+    kind = spec["kind"]
+
+    if kind == "gemini":
+        from langchain_google_genai import ChatGoogleGenerativeAI
+
+        return ChatGoogleGenerativeAI(
+            model=spec["model"],
+            google_api_key=spec["api_key"],
+            temperature=temperature,
+            max_output_tokens=max_tokens,
+            timeout=REQUEST_TIMEOUT,
+            max_retries=1,
+        )
+
+    if kind == "groq":
+        from langchain_groq import ChatGroq
+
+        return ChatGroq(
+            model=spec["model"],
+            api_key=spec["api_key"],
+            temperature=temperature,
+            max_tokens=max_tokens,
+            timeout=REQUEST_TIMEOUT,
+            max_retries=1,
+        )
+
+    from langchain_openai import ChatOpenAI
+
+    return ChatOpenAI(
+        model=spec["model"],
+        base_url=spec["base_url"],
+        api_key=spec["api_key"],
+        temperature=temperature,
+        max_tokens=max_tokens,
+        timeout=REQUEST_TIMEOUT,
+        max_retries=1,
+    )
+
+
+def _tagged_model(spec: dict, max_tokens: int, temperature: float):
+    model = _build_model(spec, max_tokens, temperature)
+    return model.with_config(
+        metadata={"provider_label": spec["label"]},
+        callbacks=[_tracker],
+    )
+
+
+# ── Model resolution ──────────────────────────────────────
+def get_chat_model(max_tokens: int = 800, temperature: float = 0.3) -> Runnable:
+    """
+    Returns a LangChain runnable: a single chat model, or the primary wrapped
+    with `.with_fallbacks([fallback])`. Accepts a string or chat messages and
+    yields an AIMessage.
+    """
+    specs = _provider_specs()
+    if not specs:
+        raise ValueError(
+            "No LLM provider configured. Set GEMINI_API_KEY, or "
+            "API_LLM_BASE_URL / API_LLM_KEY / API_LLM_MODEL_NAME."
+        )
+
+    models = [_tagged_model(spec, max_tokens, temperature) for spec in specs]
+    if len(models) == 1:
+        return models[0]
+    return models[0].with_fallbacks(models[1:])
+
+
+# ── Text helpers ──────────────────────────────────────────
+def message_text(message: Any) -> str:
+    """Plain text from an AIMessage / string, including Gemini content blocks."""
+    if isinstance(message, str):
+        return message
+    content = getattr(message, "content", message)
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for block in content:
+            if isinstance(block, str):
+                parts.append(block)
+            elif isinstance(block, dict):
+                text = block.get("text")
+                if isinstance(text, str):
+                    parts.append(text)
+        return "".join(parts)
+    return str(content or "")
+
+
+# ── Streaming with the no-splice guard ────────────────────
+def stream_text(messages: Any, max_tokens: int = 800, temperature: float = 0.3) -> Iterator[str]:
+    """
+    Streams plain-text deltas from the first provider that produces output.
+    A failure after tokens have been emitted raises instead of switching
+    providers mid-answer.
+    """
+    global _active_provider
+
+    failures: list[str] = []
+    specs = _provider_specs()
+    if not specs:
+        raise ValueError(
+            "No LLM provider configured. Set GEMINI_API_KEY, or "
+            "API_LLM_BASE_URL / API_LLM_KEY / API_LLM_MODEL_NAME."
+        )
+
+    for spec in specs:
+        emitted = False
+        try:
+            model = _tagged_model(spec, max_tokens, temperature)
+            for chunk in model.stream(messages):
+                text = message_text(chunk)
+                if not text:
+                    continue
+                emitted = True
+                _active_provider = spec["label"]
+                yield text
+        except Exception as exc:
+            logger.warning("LLM stream %s failed: %s", spec["label"], exc)
+            if emitted:
+                raise RuntimeError(
+                    f"{spec['label']} failed mid-stream after partial output: "
+                    f"{type(exc).__name__}: {exc}"
+                ) from exc
+            failures.append(f"{spec['label']}: {type(exc).__name__}: {exc}")
+            continue
+
+        if emitted:
+            return
+        failures.append(f"{spec['label']}: empty stream")
+
+    raise RuntimeError("All LLM providers failed -> " + " | ".join(failures))
+
+
+def generate_text(prompt: Any, max_tokens: int = 400, temperature: float = 0.3) -> str:
+    """Single-shot text generation through the LangChain fallback chain."""
+    chain = get_chat_model(max_tokens=max_tokens, temperature=temperature) | StrOutputParser()
+    return chain.invoke(prompt).strip()
+
+
+class LlmFacade:
+    """Compatibility facade for callers that just want text in / text out."""
+
+    def generate(self, prompt: str, max_tokens: int = 400, temperature: float = 0.3) -> str:
+        return generate_text(prompt, max_tokens=max_tokens, temperature=temperature)
+
+    def generate_stream(self, prompt: str, max_tokens: int = 400, temperature: float = 0.3):
+        yield from stream_text(prompt, max_tokens=max_tokens, temperature=temperature)
+
+
+_facade = LlmFacade()
+
+
+def get_llm_client() -> LlmFacade:
+    return _facade

@@ -17,7 +17,8 @@ data/eval/retrieval_cases.json and reports:
 The runner uses the same `retrieve()` the live chat uses, so threshold, MMR,
 rerank and embedding model all affect the score. Embedding A/B procedure:
   1. run with the current model, `--save --label minilm`
-  2. clear financial_docs + re-run data/seed/ingest_pdfs.py with
+  2. clear the PGVector collection (langchain_pg_embedding /
+     langchain_pg_collection) and re-run data/seed/ingest_pdfs.py with
      HF_EMBEDDING_MODEL=BAAI/bge-small-en-v1.5
   3. run again, `--save --label bge-small`, then `--compare`
 """

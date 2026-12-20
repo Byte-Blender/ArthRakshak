@@ -22,7 +22,7 @@ from datetime import date, timedelta
 
 from sqlalchemy import func
 
-from agents.llm_client import get_llm_client
+from agents.chains import fintwin_reply_chain
 from db.models import ExpenseLog, FinTwinGoal, FinTwinProfile
 
 logger = logging.getLogger(__name__)
@@ -679,26 +679,16 @@ def conversational_reply(message: str, applied: list[str], snapshot: dict) -> st
         "categories": snapshot["categories"],
     }
 
-    prompt = f"""You are FinTwin, an AI financial twin for an Indian user.
-You speak in simple English, use ₹, and never recommend specific financial
-products, funds, stocks or companies.
-
-Current state (JSON):
-{json.dumps(state, default=str)[:4000]}
-
-Actions just applied from the user's message: {applied or "none"}
-
-User said: "{message}"
-
-Reply in at most 120 words:
-1. If actions were applied, confirm them in plain language with the rupee amounts.
-2. Give the single most useful next step.
-3. If income is 0, ask for monthly income instead of inventing numbers.
-4. Never invent a number that is not in the state above.
-"""
+    prompt_inputs = {
+        "state": json.dumps(state, default=str)[:4000],
+        "applied": applied or "none",
+        "message": message,
+    }
 
     try:
-        answer = get_llm_client().generate(prompt, max_tokens=350, temperature=0.4)
+        answer = fintwin_reply_chain(
+            max_tokens=350, temperature=0.4
+        ).invoke(prompt_inputs)
         if answer.strip():
             return answer.strip()
     except Exception as exc:

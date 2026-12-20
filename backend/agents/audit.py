@@ -14,8 +14,8 @@ import logging
 from collections import defaultdict
 from datetime import date
 
+from agents.chains import audit_summary_chain
 from agents.fintwin import BENCHMARKS, build_snapshot
-from agents.llm_client import get_llm_client
 
 logger = logging.getLogger(__name__)
 
@@ -250,26 +250,22 @@ def _deterministic_summary(result: dict, leaks: list, goal: dict | None) -> str:
 def _summary(result: dict, leaks: list, goal: dict | None) -> str:
     fallback = _deterministic_summary(result, leaks, goal)
 
-    prompt = f"""You are Audit, a warm but honest money coach for an Indian user.
-Using ONLY the numbers below, write 2 sentences (max 55 words) naming the
-biggest reason the person is not reaching their savings goal. Plain English,
-₹ amounts, no product recommendations, no judgement.
-
-Income: {result['stats']['income']}
-Spending: {result['stats']['spend_total']}
-Surplus: {result['stats']['surplus']}
-Savings rate: {result['stats']['savings_rate_pct']}%
-Goal: {json.dumps(goal, default=str) if goal else "none"}
-Leaks: {json.dumps(leaks[:3], default=str)}
-Required per month: {result['plan'].get('required_monthly')}
-Monthly gap: {result['plan'].get('gap')}
-Small frequent spends: {json.dumps(result.get('small_spends', [])[:2], default=str)}
-
-Return only the two sentences.
-"""
+    prompt_inputs = {
+        "income": result["stats"]["income"],
+        "spend_total": result["stats"]["spend_total"],
+        "surplus": result["stats"]["surplus"],
+        "savings_rate_pct": result["stats"]["savings_rate_pct"],
+        "goal": json.dumps(goal, default=str) if goal else "none",
+        "leaks": json.dumps(leaks[:3], default=str),
+        "required_monthly": result["plan"].get("required_monthly"),
+        "gap": result["plan"].get("gap"),
+        "small_spends": json.dumps(result.get("small_spends", [])[:2], default=str),
+    }
 
     try:
-        answer = get_llm_client().generate(prompt, max_tokens=180, temperature=0.4)
+        answer = audit_summary_chain(
+            max_tokens=180, temperature=0.4
+        ).invoke(prompt_inputs)
         if answer.strip():
             return answer.strip()
     except Exception as exc:

@@ -2,32 +2,13 @@
 from sqlalchemy import (
     Column, Integer, String, Text, Float, DateTime, JSON, Boolean, Date,
 )
-from pgvector.sqlalchemy import Vector
 from datetime import datetime
 from db.database import Base, engine
- 
-# class FinancialDoc(Base):
-#     __tablename__ = "financial_docs"
- 
-#     id = Column(Integer, primary_key=True, index=True)
-#     content = Column(Text, nullable=False)  # Text, not String — no length cap
-#     embedding = Column(Vector(384))
- 
-# Update the FinancialDoc class in backend/db/models.py
-class FinancialDoc(Base):
-    __tablename__ = "financial_docs"
- 
-    id = Column(Integer, primary_key=True, index=True)
-    content = Column(Text, nullable=False)
-    embedding = Column(Vector(384))
-    source = Column(String, nullable=True)  # e.g. "rbi_financial_literacy_guide.pdf"
-    # Structure metadata, filled at ingestion. Legacy rows (ingested before
-    # these existed) have NULLs; retrieval treats NULL page/section as unknown
-    # and still uses the chunk.
-    page = Column(Integer, nullable=True)          # 1-based page in the source PDF
-    section = Column(String, nullable=True)        # nearest heading, e.g. "3. Types of Loans"
-    chunk_index = Column(Integer, nullable=True)   # order within the document
-    embedding_model = Column(String, nullable=True)  # model that produced `embedding`
+
+# Retrieval chunks now live in `langchain-postgres` PGVector tables
+# (langchain_pg_collection / langchain_pg_embedding) owned by
+# agents/vectorstore.py. The legacy `financial_docs` table is left in place
+# untouched as a rollback safety net.
  
  
 class UserProfile(Base):
@@ -197,18 +178,6 @@ def init_db():
             "CREATE INDEX IF NOT EXISTS ix_chat_sessions_user_id "
             "ON chat_sessions (user_id)"
         ))
-        # Chunk metadata for structure-aware retrieval. Nullable, so legacy
-        # chunks stay valid; re-running the ingest script backfills them.
-        for column, ddl_type in (
-            ("page", "INTEGER"),
-            ("section", "VARCHAR"),
-            ("chunk_index", "INTEGER"),
-            ("embedding_model", "VARCHAR"),
-        ):
-            conn.execute(text(
-                f"ALTER TABLE financial_docs "
-                f"ADD COLUMN IF NOT EXISTS {column} {ddl_type}"
-            ))
         conn.commit()
 
  
