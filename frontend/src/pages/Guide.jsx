@@ -136,11 +136,16 @@ export default function Guide() {
     ]);
 
     let answer = "";
+    let sources = [];
 
-    const renderAnswer = (next) => {
+    const renderAnswer = (next, nextSources) => {
       setMessages((prev) => {
         const copy = [...prev];
-        copy[copy.length - 1] = { role: "bot", text: next };
+        copy[copy.length - 1] = {
+          role: "bot",
+          text: next,
+          sources: nextSources ?? sources,
+        };
         return copy;
       });
     };
@@ -161,7 +166,8 @@ export default function Guide() {
             session_id: activeSessionId,
           });
           answer = res.data.reply;
-          renderAnswer(answer);
+          sources = res.data.sources || [];
+          renderAnswer(answer, sources);
           refreshSessions();
           return;
         }
@@ -191,12 +197,14 @@ export default function Guide() {
           return;
         }
 
-        if (payload.type === "delta") {
+        if (payload.type === "sources") {
+          sources = payload.sources || [];
+        } else if (payload.type === "delta") {
           answer += payload.text;
-          renderAnswer(answer);
+          renderAnswer(answer, sources);
         } else if (payload.type === "done") {
           answer = payload.reply;
-          renderAnswer(answer);
+          renderAnswer(answer, sources);
         } else if (payload.type === "error") {
           setError(`Backend error: ${payload.detail}`);
         }
@@ -482,6 +490,33 @@ export default function Guide() {
                   <span style={{ color: COLORS.muted }}>
                     {sending ? "Guide is thinking…" : "…"}
                   </span>
+                )}
+
+                {message.role === "bot" && message.sources?.length > 0 && (
+                  <div
+                    style={{
+                      marginTop: 10,
+                      paddingTop: 8,
+                      borderTop: `1px solid ${COLORS.line}`,
+                      fontSize: 11,
+                      color: COLORS.muted,
+                      lineHeight: 1.5,
+                    }}
+                  >
+                    <div style={{ fontWeight: 600, marginBottom: 3 }}>
+                      Sources
+                    </div>
+                    {message.sources.map((src) => (
+                      <div key={src.index}>
+                        [{src.index}] {src.source}
+                        {src.page ? `, page ${src.page}` : ""}
+                        {src.section ? ` — ${src.section}` : ""}
+                        {typeof src.similarity === "number"
+                          ? ` (match ${Math.round(src.similarity * 100)}%)`
+                          : ""}
+                      </div>
+                    ))}
+                  </div>
                 )}
               </div>
             </div>

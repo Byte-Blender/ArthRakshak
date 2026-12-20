@@ -1,0 +1,123 @@
+{
+  "version": 1,
+  "description": "Hand-labelled retrieval eval set for Guide's knowledge base. For expect_answer=true cases, a hit means one of the returned chunks contains any expect_keywords (case-insensitive). For expect_answer=false cases (out of scope), a hit means retrieval correctly returns nothing, i.e. no chunk cleared the similarity threshold.",
+  "cases": [
+    {
+      "id": "open-savings-account",
+      "query": "What do I need to open a savings account?",
+      "expect_answer": true,
+      "expect_keywords": ["savings account", "saving account", "account opening", "kyc"]
+    },
+    {
+      "id": "kyc-documents",
+      "query": "Which documents are accepted for KYC?",
+      "expect_answer": true,
+      "expect_keywords": ["kyc", "identity proof", "address proof", "aadhaar"]
+    },
+    {
+      "id": "fixed-deposit",
+      "query": "How does a fixed deposit earn interest?",
+      "expect_answer": true,
+      "expect_keywords": ["fixed deposit", "term deposit"]
+    },
+    {
+      "id": "recurring-deposit",
+      "query": "What is a recurring deposit account?",
+      "expect_answer": true,
+      "expect_keywords": ["recurring deposit", "rd account"]
+    },
+    {
+      "id": "debit-vs-credit-card",
+      "query": "What is the difference between a debit card and a credit card?",
+      "expect_answer": true,
+      "expect_keywords": ["credit card", "debit card"]
+    },
+    {
+      "id": "improve-credit-score",
+      "query": "How can I improve my credit score?",
+      "expect_answer": true,
+      "expect_keywords": ["credit score", "cibil", "credit report"]
+    },
+    {
+      "id": "home-loan",
+      "query": "How do home loans work and what is the interest?",
+      "expect_answer": true,
+      "expect_keywords": ["home loan", "housing loan", "home loans"]
+    },
+    {
+      "id": "mutual-fund",
+      "query": "What is a mutual fund?",
+      "expect_answer": true,
+      "expect_keywords": ["mutual fund", "mutual funds"]
+    },
+    {
+      "id": "sip",
+      "query": "What is a SIP in investing?",
+      "expect_answer": true,
+      "expect_keywords": ["sip", "systematic investment"]
+    },
+    {
+      "id": "buy-shares",
+      "query": "How do I start investing in shares or stocks?",
+      "expect_answer": true,
+      "expect_keywords": ["shares", "equity", "stocks", "securities"]
+    },
+    {
+      "id": "demat-account",
+      "query": "What is a demat account used for?",
+      "expect_answer": true,
+      "expect_keywords": ["demat"]
+    },
+    {
+      "id": "term-insurance",
+      "query": "What is term life insurance?",
+      "expect_answer": true,
+      "expect_keywords": ["term insurance", "term plan", "life insurance"]
+    },
+    {
+      "id": "farmer-scheme",
+      "query": "Which government schemes help farmers with income or loans?",
+      "expect_answer": true,
+      "expect_keywords": ["farmer", "kisan", "agriculture"]
+    },
+    {
+      "id": "jan-dhan",
+      "query": "What is the PM Jan Dhan Yojana?",
+      "expect_answer": true,
+      "expect_keywords": ["jan dhan", "jan-dhan"]
+    },
+    {
+      "id": "monthly-saving",
+      "query": "How can I save money every month from a small salary?",
+      "expect_answer": true,
+      "expect_keywords": ["save", "saving", "budget"]
+    },
+    {
+      "id": "inflation",
+      "query": "What is inflation and how does it affect my money?",
+      "expect_answer": true,
+      "expect_keywords": ["inflation"]
+    },
+    {
+      "id": "pension-nps",
+      "query": "What is the National Pension System?",
+      "expect_answer": true,
+      "expect_keywords": ["pension", "nps"]
+    },
+    {
+      "id": "out-of-scope-motorcycle",
+      "query": "How do I repair a motorcycle engine?",
+      "expect_answer": false
+    },
+    {
+      "id": "out-of-scope-cricket",
+      "query": "Who won the 2011 cricket world cup?",
+      "expect_answer": false
+    },
+    {
+      "id": "out-of-scope-recipe",
+      "query": "Give me a recipe for paneer butter masala.",
+      "expect_answer": false
+    }
+  ]
+}

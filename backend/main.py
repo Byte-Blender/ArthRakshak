@@ -175,10 +175,11 @@ def health_deps():
 
     # 2. Embeddings provider (also proves the key works, not just exists)
     try:
-        from agents.embeddings import embed_text, active_provider
+        from agents.embeddings import embed_text, active_provider, active_model
         vector = embed_text("ping")
         result["dependencies"]["embeddings"] = {
-            "ok": True, "dim": len(vector), "provider": active_provider()
+            "ok": True, "dim": len(vector), "provider": active_provider(),
+            "model": active_model(),
         }
     except Exception as exc:
         result["dependencies"]["embeddings"] = {

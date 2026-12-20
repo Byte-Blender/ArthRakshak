@@ -24,13 +24,43 @@ EXPECTED_DIM = int(os.getenv("EMBEDDING_DIM", "384"))
 # HuggingFace's router serves the same model under different *tasks* depending
 # on the provider, and its free Inference Providers credits run out. It stays
 # here as a fallback for anyone still holding credits.
+#
+# HF_EMBEDDING_MODEL switches the HuggingFace model without a code change.
+# `bge-small-en-v1.5` is also 384-dim (so the pgvector column and
+# EXPECTED_DIM stay as they are) and scores better than MiniLM on retrieval
+# benchmarks, but a switch means the stored vectors are no longer comparable:
+# clear `financial_docs` and re-run data/seed/ingest_pdfs.py.
+DEFAULT_HF_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
+HF_MODEL = os.getenv("HF_EMBEDDING_MODEL", DEFAULT_HF_MODEL).strip()
+
 PROVIDERS = [
-    ("hf-inference", "sentence-transformers/all-MiniLM-L6-v2", "feature-extraction"),
-    ("deepinfra", "sentence-transformers/all-minilm-l6-v2", "feature-extraction"),
+    ("hf-inference", HF_MODEL, "feature-extraction"),
+    ("deepinfra", HF_MODEL.lower(), "feature-extraction"),
 ]
 
+# bge/e5 models are trained with an instruction prefix on the query side. It
+# must be used at query time only, never when embedding stored chunks.
+_BGE_QUERY_PREFIX = (
+    "Represent this sentence for searching relevant passages: "
+)
 # Remember which provider worked so a dead one is not retried on every call.
 _preferred_provider = None
+
+
+def active_model() -> str:
+    """Name of the model whose vectors retrieval must be compared against."""
+    if openai_compatible_configured():
+        return os.getenv("EMBEDDING_MODEL", "").strip() or "unknown"
+    return HF_MODEL
+
+
+def query_prefix() -> str:
+    """Prefix applied to queries only. Override with EMBEDDING_QUERY_PREFIX."""
+    override = os.getenv("EMBEDDING_QUERY_PREFIX")
+    if override is not None:
+        return override
+    return _BGE_QUERY_PREFIX if "bge" in active_model().lower() else ""
+
 
 
 def active_provider() -> str | None:
@@ -147,8 +177,17 @@ def _embed_huggingface(text: str, failures: list):
     return None
 
 
-def embed_text(text: str) -> list:
+def embed_text(text: str, kind: str = "passage") -> list:
+    """
+    kind="passage" for chunks that are stored, kind="query" for a search
+    string. They differ only when the model wants a query instruction prefix.
+    """
     global _preferred_provider
+
+    if kind == "query":
+        prefix = query_prefix()
+        if prefix and not text.startswith(prefix):
+            text = prefix + text
 
     failures = []
 

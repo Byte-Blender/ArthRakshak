@@ -1,23 +1,30 @@
 # backend/test_retrieval.py
-from sqlalchemy import select
-from db.database import SessionLocal
-from db.models import FinancialDoc
-from agents.embeddings import embed_text
+"""
+Manual inspection of what Guide's retriever returns for a query: citations
+first, then the chunk text. For scored numbers use `backend/eval_retrieval.py`.
+"""
+from agents.retrieval import retrieve
+
 
 def test_query(query: str, n: int = 3):
-    db = SessionLocal()
-    query_embedding = embed_text(query)
-    results = db.scalars(
-        select(FinancialDoc)
-        .order_by(FinancialDoc.embedding.cosine_distance(query_embedding))
-        .limit(n)
-    ).all()
-    db.close()
-
+    result = retrieve(query, k=n)
     print(f"\nQuery: {query}")
-    for r in results:
-        print(f"  [{r.source}] {r.content[:80]}...")
+    if not result["chunks"]:
+        print(f"  (no chunk above threshold — {result['reason']})")
+        return
+    if result["degraded"]:
+        print(f"  DEGRADED: {result['reason']}")
+    for source in result["sources"]:
+        print(
+            f"  [{source['index']}] {source['source']} "
+            f"page={source['page']} section={source['section']!r} "
+            f"similarity={source['similarity']}"
+        )
+    for chunk in result["chunks"]:
+        print("   - " + chunk["content"][:100].replace("\n", " ") + "...")
+
 
 if __name__ == "__main__":
     test_query("how do I improve my credit score")
     test_query("government scheme for farmers")
+    test_query("how do I repair a motorcycle engine")

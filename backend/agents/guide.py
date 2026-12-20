@@ -1,66 +1,10 @@
 # backend/agents/guide.py
 import logging
-import re
 
-from sqlalchemy import or_, select
-from db.database import SessionLocal
-from db.models import FinancialDoc
-from agents.embeddings import embed_text
 from agents.llm_client import get_llm_client
+from agents.retrieval import retrieve
 
 logger = logging.getLogger(__name__)
-
-
-def _keyword_context(query: str, n_results: int = 3) -> str:
-    """
-    Degraded retrieval used when the embeddings provider is unavailable
-    (no HF credits, network down, bad key). Ranks document chunks by how many
-    of the query's keywords they contain, so answers stay grounded in the
-    knowledge base instead of the whole chat failing.
-    """
-    terms = [t.lower() for t in re.findall(r"[A-Za-z]{3,}", query)][:6]
-    if not terms:
-        return ""
-
-    db = SessionLocal()
-    try:
-        matches = db.scalars(
-            select(FinancialDoc)
-            .where(or_(*[FinancialDoc.content.ilike(f"%{t}%") for t in terms]))
-            .limit(40)
-        ).all()
-    finally:
-        db.close()
-
-    if not matches:
-        return ""
-
-    def score(doc: FinancialDoc) -> int:
-        lowered = doc.content.lower()
-        return sum(1 for t in terms if t in lowered)
-
-    ranked = sorted(matches, key=score, reverse=True)
-    return "\n\n".join(doc.content for doc in ranked[:n_results])
-
-
-# ── RAG retrieval ─────────────────────────────────────────
-def retrieve_context(query: str, n_results: int = 3) -> str:
-    try:
-        query_embedding = embed_text(query)
-    except Exception as exc:
-        logger.warning("Semantic retrieval unavailable (%s) — using keyword fallback", exc)
-        return _keyword_context(query, n_results)
-
-    db = SessionLocal()
-    try:
-        results = db.scalars(
-            select(FinancialDoc)
-            .order_by(FinancialDoc.embedding.cosine_distance(query_embedding))
-            .limit(n_results)
-        ).all()
-        return "\n\n".join([r.content for r in results])
-    finally:
-        db.close()
 
 
 # ── System prompt ─────────────────────────────────────────
@@ -73,15 +17,18 @@ Your rules, follow them strictly:
 4. NEVER recommend any specific financial product, fund, stock, or company by name.
 5. If someone seems to be in financial distress, acknowledge their feelings first before giving advice.
 6. Be judgment-free. Many users come from low-income backgrounds. Never make them feel bad about their financial situation.
-7. Base your answer on the provided context where relevant. If the context doesn't cover the question, say so honestly rather than guessing.
+7. Ground your answer in the knowledge blocks below. Cite them inline like [1] or [2] when you use a fact from one.
+8. If the knowledge blocks do not cover the question, say plainly that you do not have that in your knowledge base, then give only general, safe guidance. Never invent schemes, numbers, rules or section references.
 """
 
 PROMPT_TEMPLATE = """{system}
 
-Relevant knowledge:
+Knowledge blocks:
 {context}
 
 User question: {question}"""
+
+NO_CONTEXT = "(no matching knowledge blocks were found for this question)"
 
 
 # ── Guardrail post-check ──────────────────────────────────
@@ -99,19 +46,35 @@ def apply_guardrail(response: str) -> str:
 
 
 # ── Main agent function — backend-agnostic ────────────────
-def build_prompt(message: str) -> tuple[str, str]:
-    """Returns (prompt, context) so streaming and non-streaming share retrieval."""
-    context = retrieve_context(message)
+def prepare(message: str) -> tuple[str, dict]:
+    """
+    Retrieval happens once, up front: returns (prompt, retrieval). The
+    retrieval dict carries the sources, so the UI can show what the answer was
+    based on — and so a streamed answer can announce its citations before the
+    first token.
+    """
+    found = retrieve(message)
     prompt = PROMPT_TEMPLATE.format(
         system=SYSTEM_PROMPT,
-        context=context,
-        question=message
+        context=found["context"] or NO_CONTEXT,
+        question=message,
     )
-    return prompt, context
+    return prompt, found
+
+
+def build_prompt(message: str) -> tuple[str, str]:
+    """Backwards-compatible (prompt, context) pair."""
+    prompt, found = prepare(message)
+    return prompt, found["context"]
+
+
+def stream_prompt(prompt: str):
+    client = get_llm_client()
+    yield from client.generate_stream(prompt, max_tokens=800, temperature=0.3)
 
 
 def ask_guide(message: str) -> dict:
-    prompt, context = build_prompt(message)
+    prompt, found = prepare(message)
 
     client = get_llm_client()
     raw_response = client.generate(prompt, max_tokens=800, temperature=0.3)
@@ -119,7 +82,8 @@ def ask_guide(message: str) -> dict:
 
     return {
         "reply": final_response,
-        "context_used": context[:200] + "..." if context else "no relevant context found",
+        "context_used": found["context"][:200] + "..." if found["context"] else "no relevant context found",
+        "sources": found["sources"],
         "agent": "guide"
     }
 
@@ -131,6 +95,5 @@ def stream_guide(message: str):
     first token arrives only after the embeddings call — that latency is
     unavoidable and is handled by the UI's "thinking" state.
     """
-    prompt, _context = build_prompt(message)
-    client = get_llm_client()
-    yield from client.generate_stream(prompt, max_tokens=800, temperature=0.3)
+    prompt, _found = prepare(message)
+    yield from stream_prompt(prompt)

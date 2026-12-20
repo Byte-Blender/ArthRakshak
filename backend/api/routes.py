@@ -15,7 +15,7 @@ from agents.fintwin import (
     get_profile,
     handle_message,
 )
-from agents.guide import ask_guide, stream_guide, apply_guardrail
+from agents.guide import ask_guide, stream_guide, prepare, stream_prompt, apply_guardrail
 from agents.audit import analyse_user
 from api.auth import get_current_user
 from db.database import SessionLocal
@@ -75,6 +75,7 @@ class ChatRequest(BaseModel):
 class ChatResponse(BaseModel):
     reply: str
     agent: str
+    sources: list[dict] = []
 
 
 class AgentMessage(BaseModel):
@@ -102,7 +103,11 @@ def chat(req: ChatRequest, user: User = Depends(get_current_user)):
     finally:
         db.close()
 
-    return ChatResponse(reply=result["reply"], agent=result["agent"])
+    return ChatResponse(
+        reply=result["reply"],
+        agent=result["agent"],
+        sources=result.get("sources", []),
+    )
 
 
 @router.post("/chat/stream")
@@ -111,6 +116,8 @@ def chat_stream(req: ChatRequest, user: User = Depends(get_current_user)):
     Same contract as /chat, but the answer is streamed token by token as
     Server-Sent Events:
 
+        data: {"type": "sources", "sources": [...]} (once, before the first delta;
+                                                       may be [])
         data: {"type": "delta", "text": "..."}   (repeated)
         data: {"type": "done",  "reply": "..."}  (final, full text)
         data: {"type": "error", "detail": "..."} (provider failure)
@@ -133,7 +140,11 @@ def chat_stream(req: ChatRequest, user: User = Depends(get_current_user)):
             db.commit()
 
             try:
-                for piece in stream_guide(req.message):
+                # Retrieval runs before the stream starts, so citations are
+                # known (and emitted) ahead of the first token.
+                prompt, found = prepare(req.message)
+                yield _sse({"type": "sources", "sources": found["sources"]})
+                for piece in stream_prompt(prompt):
                     collected.append(piece)
                     yield _sse({"type": "delta", "text": piece})
             except Exception as exc:

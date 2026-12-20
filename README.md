@@ -22,13 +22,39 @@ Demo account: `demo@arthrakshak.in` / `demo12345` (change it with
 
 ### Guide — RAG financial advisor
 - Document ingestion pulls text out of PDFs with `pdfplumber` (`agents/document_ingest.py`)
-- 384-dim sentence-transformer embeddings (`agents/embeddings.py`)
-- Chunks stored in PostgreSQL with **pgvector**; retrieval returns the top-3 matches
-- Answers are generated from retrieved context through a pluggable LLM client
+  and chunks it on **structure, not character count**: headings start a new
+  chunk (and are stored as the chunk's section, prefixed onto the chunk body),
+  table rows and list items are atomic blocks, and a chunk never spans pages
+- Each chunk stores its `source`, `page`, `section`, `chunk_index` and the
+  `embedding_model` that produced its vector; legacy chunks with NULL metadata
+  remain retrievable
+- 384-dim embeddings (`agents/embeddings.py`); chunks live in PostgreSQL with
+  **pgvector**
+- Retrieval (`agents/retrieval.py`) is a five-step pipeline:
+  1. fetch a wide candidate pool (15) by cosine distance;
+  2. drop anything below `RETRIEVAL_MIN_SIMILARITY` (default 0.30), so an
+     out-of-scope question gets *no* context instead of three irrelevant chunks;
+  3. rerank survivors with BM25 keyword blending (or an optional local
+     cross-encoder when `RERANK_MODEL` is set);
+  4. pick the final top-k with **MMR** so near-duplicate chunks from one page
+     cannot crowd out complementary ones;
+  5. return numbered citations `[1] (file.pdf, page 4 — 2. Loans)`
+- Answers are instructed to cite blocks inline and to say "I don't have that in
+  my knowledge base" when the blocks do not cover the question; `POST /chat`
+  and the `sources` SSE event expose the source list to the UI, which renders
+  it under the answer
 - `POST /chat/stream` streams the answer over Server-Sent Events; `POST /chat`
   stays for non-streaming clients and as an automatic fallback
 - Keyword retrieval takes over when the embedding provider is unavailable, so
   chat degrades instead of failing
+- **Retrieval eval**: `data/eval/retrieval_cases.json` holds 20 hand-labelled
+  cases (17 in-domain, 3 out-of-scope refusals). `python backend/eval_retrieval.py`
+  reports hit@1, hit@3, MRR, precision and refusal rate of the live pipeline;
+  `--save --label <name>` records a run, `--compare` diffs the last two
+- **Embedding A/B**: set `HF_EMBEDDING_MODEL=BAAI/bge-small-en-v1.5` (also
+  384-dim, so no schema change), clear `financial_docs`, re-run the ingest
+  script, and compare eval scores against the MiniLM baseline. Retrieval warns
+  when stored vectors were built with a different model than the active one
 
 ### FinTwin — the financial twin
 - Tell it a target ("I want to save ₹5,000 this month") and it builds the plan:
@@ -107,6 +133,11 @@ The front-end dev server runs on `http://localhost:5173`, which is already in th
 | `EMBEDDING_API_KEY` | Token for that endpoint |
 | `EMBEDDING_MODEL` | e.g. `@cf/baai/bge-small-en-v1.5` (384 dims, same as the pgvector column) |
 | `HF_API_KEY` | Fallback embeddings provider, only used if the three vars above are unset |
+| `HF_EMBEDDING_MODEL` | HuggingFace embeddings model (default `sentence-transformers/all-MiniLM-L6-v2`; `BAAI/bge-small-en-v1.5` is the 384-dim alternative) |
+| `RETRIEVAL_TOP_K` / `RETRIEVAL_POOL` | Final chunks in the prompt (3) / candidates fetched first (15) |
+| `RETRIEVAL_MIN_SIMILARITY` | Cosine similarity cut-off (default 0.30) |
+| `RETRIEVAL_MMR_LAMBDA` | MMR relevance-vs-diversity trade-off (default 0.7) |
+| `RERANK_MODEL` | Optional local cross-encoder (e.g. `cross-encoder/ms-marco-MiniLM-L-6-v2`); off by default because torch + model is ~400MB RAM, which does not fit a 512MB free Render instance alongside FastAPI. Without it the BM25 blend is used |
 | `API_LLM_BASE_URL` / `API_LLM_KEY` / `API_LLM_MODEL_NAME` | Fallback OpenAI-compatible LLM endpoint |
 | `GEMINI_API_KEY` / `GEMINI_MODEL` | Default LLM provider (default model `gemini-2.5-flash`) |
 | `TWILIO_ACCOUNT_SID` / `TWILIO_AUTH_TOKEN` / `TWILIO_WHATSAPP_NUMBER` | WhatsApp webhook (optional) |
@@ -116,7 +147,7 @@ Without `AUTH_SECRET` the token secret is derived from `DATABASE_URL`, which
 keeps sessions across restarts but is weaker and changes if the database URL
 changes. Set it.
 
-Switching embedding model means the stored vectors are no longer comparable — clear `financial_docs` and re-run `data/seed/ingest_pdfs.py`. Keep the width at 384 unless you also alter the `Vector(384)` column (`EMBEDDING_DIM` documents the expectation).
+Switching embedding model means the stored vectors are no longer comparable — clear `financial_docs` and re-run `data/seed/ingest_pdfs.py`. Keep the width at 384 unless you also alter the `Vector(384)` column (`EMBEDDING_DIM` documents the expectation). Chunks ingested before chunk metadata existed have NULL `page`/`section`; re-running the ingest script backfills them with the new structure-aware chunker. The new columns are added on boot with idempotent `ALTER TABLE ... ADD COLUMN IF NOT EXISTS`, so deploying needs no manual migration.
 
 Start command: `uvicorn main:app --host 0.0.0.0 --port $PORT`. Tables and the `vector` extension are created on boot, so a fresh Supabase project works without running the seed scripts. `chat_sessions.user_id` is added on boot with an idempotent `ALTER TABLE`, and ownerless legacy chats are moved to the demo account.
 
